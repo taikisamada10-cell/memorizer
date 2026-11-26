@@ -95,6 +95,10 @@ const POOLS: Record<Lang, Record<string, string[]>> = {
       "Click each flag to glide across the map.",
       "Read each tip before jumping into the mini test!",
     ],
+    quizDone: [
+      "Duel complete! Check the standings and round log.",
+      "What a clash across the atlas!",
+    ],
   },
   ja: {
     hello: [
@@ -166,6 +170,10 @@ const POOLS: Record<Lang, Record<string, string[]>> = {
     lessonOpen: [
       "国旗をクリックすると地図がその国へ移動します。",
       "すべての国を確認してからミニテストに挑戦！",
+    ],
+    quizDone: [
+      "対戦お疲れさまでした！結果とラウンド履歴をチェックしよう。",
+      "白熱の地理デュエルでしたね！",
     ],
   },
 };

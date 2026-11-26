@@ -171,10 +171,71 @@ export interface HistoryData {
   countries: Record<string, HistoryCountryStat>;
 }
 
+export type CharacterGender = "male" | "female";
+export type CharacterHairStyle =
+  | "short"
+  | "wavy"
+  | "long"
+  | "bob"
+  | "curly"
+  | "bun"
+  | "spiky"
+  | "mohawk"
+  | "afro"
+  | "bald";
+export type CharacterExpression =
+  | "smile"
+  | "cheerful"
+  | "calm"
+  | "wink"
+  | "silly"
+  | "shocked"
+  | "smug"
+  | "dizzy"
+  | "angry";
+export type CharacterQuirk =
+  | "none"
+  | "mustache"
+  | "beard"
+  | "blush"
+  | "freckles"
+  | "bucktooth"
+  | "googly"
+  | "clown"
+  | "catwhiskers"
+  | "unibrow";
+export type RareCosmeticId =
+  | "none"
+  | "map"
+  | "flag"
+  | "cap"
+  | "curr"
+  | "dial"
+  | "lang"
+  | "tld"
+  | "drive"
+  | "sub"
+  | "us"
+  | "ac";
+
+export interface CharacterAvatarConfig {
+  gender: CharacterGender;
+  skinTone: string;
+  hairStyle: CharacterHairStyle;
+  hairColor: string;
+  eyeColor: string;
+  outfitColor: string;
+  bgColor: string;
+  expression: CharacterExpression;
+  quirk: CharacterQuirk;
+  cosmetic: RareCosmeticId;
+}
+
 export interface ProfileMeta {
   id: string;
   name: string;
   avatar: string;
+  character?: CharacterAvatarConfig;
   homeCode: string;
   bio: string;
   createdAt: number;

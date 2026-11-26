@@ -1,4 +1,10 @@
+import {
+  DEFAULT_CHARACTER_AVATAR,
+  encodeCharacterCode,
+  sanitizeCharacterConfig,
+} from "./avatarCharacter";
 import type {
+  CharacterAvatarConfig,
   CourseProgress,
   DuelStats,
   HistoryData,
@@ -505,10 +511,11 @@ function sanitizeMeta(raw: Partial<ProfileMeta> | undefined, fallbackId: string)
     typeof raw?.name === "string" && raw.name.trim()
       ? raw.name.trim().slice(0, 32)
       : "Explorer";
+  const character = sanitizeCharacterConfig(raw?.character);
   const avatar =
     typeof raw?.avatar === "string" && raw.avatar.trim()
-      ? raw.avatar.trim().slice(0, 16)
-      : "🌍";
+      ? raw.avatar.trim().slice(0, 64)
+      : encodeCharacterCode(character);
   const homeCode =
     typeof raw?.homeCode === "string" ? raw.homeCode.trim().toUpperCase().slice(0, 4) : "";
   const bio = typeof raw?.bio === "string" ? raw.bio.trim().slice(0, 120) : "";
@@ -520,6 +527,7 @@ function sanitizeMeta(raw: Partial<ProfileMeta> | undefined, fallbackId: string)
         : fallbackId,
     name,
     avatar,
+    character,
     homeCode,
     bio,
     createdAt:
@@ -634,7 +642,8 @@ function getProfilesStore(): ProfilesStore {
         meta: {
           id: "default",
           name: lang === "ja" ? "探検家" : "Explorer",
-          avatar: "🌍",
+          avatar: encodeCharacterCode(DEFAULT_CHARACTER_AVATAR),
+          character: { ...DEFAULT_CHARACTER_AVATAR },
           homeCode: "",
           bio: "",
           createdAt: now,
@@ -691,19 +700,22 @@ export function updateActiveProfileMeta(patch: Partial<ProfileMeta>): ProfileMet
 export function createProfile(input: {
   name: string;
   avatar?: string;
+  character?: CharacterAvatarConfig;
   homeCode?: string;
   bio?: string;
 }): ProfileSnapshot {
   const store = syncActiveProfileToStore();
   const id = `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const now = Date.now();
+  const charCfg = sanitizeCharacterConfig(input.character);
   const snap: ProfileSnapshot = {
     version: 1,
     meta: sanitizeMeta(
       {
         id,
         name: input.name,
-        avatar: input.avatar || "🧭",
+        avatar: input.avatar || encodeCharacterCode(charCfg),
+        character: charCfg,
         homeCode: input.homeCode || "",
         bio: input.bio || "",
         createdAt: now,
@@ -796,7 +808,8 @@ export function switchToGuestProfile(): void {
         meta: {
           id: guestId,
           name: lang === "ja" ? "探検家" : "Explorer",
-          avatar: "🌍",
+          avatar: encodeCharacterCode(DEFAULT_CHARACTER_AVATAR),
+          character: { ...DEFAULT_CHARACTER_AVATAR },
           homeCode: "",
           bio: "",
           createdAt: now,

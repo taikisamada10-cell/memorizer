@@ -13,8 +13,27 @@ import { COUNTRIES, COUNTRY_BY_CODE, getActiveCountries, getLessonsForRegion } f
 import { US_STATE_LESSONS, US_STATE_REGIONS } from "../data/usStates";
 import { countryDisplayName, regionDisplayName, t } from "../i18n";
 import {
+  BG_COLORS,
+  CHARACTER_EXPRESSIONS,
+  CHARACTER_QUIRKS,
+  EYE_COLORS,
+  GENDER_OPTIONS,
+  HAIR_COLORS,
+  HAIR_STYLES,
+  OUTFIT_COLORS,
+  RARE_COSMETICS,
+  RARE_COSMETIC_BY_ID,
+  SKIN_TONES,
+  cosmeticCourseLabel,
+  cosmeticDesc,
+  cosmeticName,
+  encodeCharacterCode,
+  randomCharacterConfig,
+  renderCharacterPortrait,
+} from "../avatarCharacter";
+import { getEffectiveCharacter, getUnlockedCosmeticsSet } from "../cosmetics";
+import {
   ALL_REGIONS,
-  PROFILE_AVATARS,
   computeProfileProgressSummary,
   createProfile,
   deleteProfile,
@@ -44,30 +63,12 @@ import {
   switchProfile,
   updateActiveProfileMeta,
 } from "../storage";
-import type { Lang, ProfileMeta } from "../types";
+import type { CharacterAvatarConfig, Lang, ProfileMeta, RareCosmeticId } from "../types";
 import { renderFlagImgOrEmoji } from "./resultsAnalysis";
 
 function renderProfileAvatar(meta: ProfileMeta, size: "sm" | "lg"): HTMLSpanElement {
-  const wrap = document.createElement("span");
-  wrap.className =
-    size === "sm"
-      ? "inline-flex items-center justify-center shrink-0"
-      : "w-14 h-14 rounded-2xl bg-white/65 border border-white/85 inline-flex items-center justify-center text-3xl shrink-0 shadow-[inset_0_1.5px_0_rgba(255,255,255,0.95),0_4px_12px_rgba(31,26,20,0.07)] overflow-hidden";
-  if (meta.avatar.startsWith("flag:")) {
-    const c = COUNTRY_BY_CODE[meta.avatar.slice(5)];
-    if (c) {
-      const flagEl = renderFlagImgOrEmoji(
-        c.code,
-        c.name,
-        size === "sm" ? "flag-thumb" : "w-11 h-8 object-cover rounded"
-      );
-      wrap.appendChild(flagEl);
-      return wrap;
-    }
-  }
-  wrap.textContent = meta.avatar || "🌍";
-  if (size === "sm") wrap.style.fontSize = "1rem";
-  return wrap;
+  const charCfg = getEffectiveCharacter(meta);
+  return renderCharacterPortrait(charCfg, { size: size === "sm" ? "sm" : "lg" });
 }
 
 export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => void): void {
@@ -112,7 +113,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
     titleEl.className = "font-bold text-base";
     titleEl.textContent = t("accNetlifyTitle", lang);
     const subEl = document.createElement("div");
-    subEl.className = "text-xs text-[#6f5f49]";
+    subEl.className = "text-xs text-[var(--muted)]";
     subEl.textContent = t("accNetlifySubtitle", lang);
     titleWrap.append(titleEl, subEl);
     headRow.appendChild(titleWrap);
@@ -135,12 +136,12 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       const infoCol = document.createElement("div");
       infoCol.className = "text-sm";
       const who = document.createElement("div");
-      who.className = "font-semibold text-[#3f3528]";
+      who.className = "font-semibold text-[var(--ink)]";
       who.textContent = t("accSignedInAs", lang, { username: accountState.username });
       infoCol.appendChild(who);
       if (accountState.lastSyncedAt) {
         const tm = document.createElement("div");
-        tm.className = "text-xs text-[#6f5f49] tabular-nums";
+        tm.className = "text-xs text-[var(--muted)] tabular-nums";
         tm.textContent = t("accLastSynced", lang, {
           time: new Date(accountState.lastSyncedAt).toLocaleTimeString([], {
             hour: "2-digit",
@@ -181,7 +182,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
 
       if (accountState.errorKey) {
         const errEl = document.createElement("div");
-        errEl.className = "text-xs font-semibold text-[#a63426] mt-2";
+        errEl.className = "text-xs font-semibold text-[#8f2419] mt-2";
         errEl.textContent = t(accountState.errorKey, lang);
         accCard.appendChild(errEl);
       }
@@ -214,7 +215,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
     if (accountState.errorKey === "accNetlifyUnavailable") {
       const warnBox = document.createElement("div");
       warnBox.className =
-        "text-xs font-semibold text-[#8a4f17] bg-[rgba(180,120,40,0.1)] border border-[#b47828]/25 rounded-lg p-2.5 mb-3";
+        "text-xs font-semibold text-[#5e3b07] bg-[rgba(180,120,40,0.1)] border border-[rgba(180,120,40,0.28)] rounded-lg p-2.5 mb-3";
       warnBox.textContent = t("accNetlifyUnavailable", lang);
       accCard.appendChild(warnBox);
     }
@@ -226,7 +227,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       localFallbackDet.open = true;
     }
     const localSummary = document.createElement("summary");
-    localSummary.className = "text-xs font-semibold text-[#6f5f49] cursor-pointer mb-2";
+    localSummary.className = "text-xs font-semibold text-[var(--muted)] cursor-pointer mb-2";
     localSummary.textContent = t("accNetlifyLocalToggle", lang);
     localFallbackDet.appendChild(localSummary);
 
@@ -250,7 +251,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
     form.className = "space-y-2.5";
 
     const userLbl = document.createElement("label");
-    userLbl.className = "block text-xs font-semibold text-[#665b4c]";
+    userLbl.className = "block text-xs font-semibold text-[var(--muted)]";
     userLbl.textContent = `${t("accUsernameLabel", lang)} (${t("accUsernameHint", lang)})`;
     const userInp = document.createElement("input");
     userInp.type = "text";
@@ -266,7 +267,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
     form.appendChild(userLbl);
 
     const passLbl = document.createElement("label");
-    passLbl.className = "block text-xs font-semibold text-[#665b4c]";
+    passLbl.className = "block text-xs font-semibold text-[var(--muted)]";
     passLbl.textContent = t("accPasswordLabel", lang);
     const passInp = document.createElement("input");
     passInp.type = "password";
@@ -284,7 +285,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
     let confirmInp: HTMLInputElement | null = null;
     if (authTab === "signup") {
       const confLbl = document.createElement("label");
-      confLbl.className = "block text-xs font-semibold text-[#665b4c]";
+      confLbl.className = "block text-xs font-semibold text-[var(--muted)]";
       confLbl.textContent = t("accConfirmLabel", lang);
       confirmInp = document.createElement("input");
       confirmInp.type = "password";
@@ -303,7 +304,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
     if (accountState.errorKey && accountState.errorKey !== "accNetlifyUnavailable") {
       const errBox = document.createElement("div");
       errBox.className =
-        "text-xs font-semibold text-[#a63426] bg-[rgba(166,52,38,0.08)] border border-[#a63426]/25 rounded-lg p-2.5";
+        "text-xs font-semibold text-[#8f2419] bg-[rgba(166,52,38,0.08)] border border-[rgba(166,52,38,0.28)] rounded-lg p-2.5";
       errBox.textContent = t(accountState.errorKey, lang);
       form.appendChild(errBox);
     }
@@ -372,7 +373,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
 
     if (statusBanner) {
       const sb = document.createElement("div");
-      sb.className = `glass-panel mb-3 text-sm font-semibold ${statusBanner.ok ? "text-[#2f6633] border-[#2f6633]/40" : "text-[#a63426] border-[#a63426]/40"}`;
+      sb.className = `glass-panel mb-3 text-sm font-semibold ${statusBanner.ok ? "text-[#1f5724] border-[rgba(31,87,36,0.4)]" : "text-[#8f2419] border-[rgba(143,36,25,0.4)]"}`;
       sb.textContent = statusBanner.msg;
       dlg.appendChild(sb);
     }
@@ -382,6 +383,8 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
     renderAccountCard(lang);
     dlg.appendChild(accountCardEl);
 
+    const unlockedCosmetics = getUnlockedCosmeticsSet();
+    const activeChar = getEffectiveCharacter(meta);
     const idCard = document.createElement("div");
     idCard.className = "glass-panel mb-3";
     if (!editing) {
@@ -405,10 +408,22 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       rankPill.textContent = `${t("profRankLv", lang, { lv: rank.level })} · ${t(rank.rankKey, lang)}`;
       nameRow.appendChild(rankPill);
 
+      if (activeChar.cosmetic !== "none" && unlockedCosmetics.has(activeChar.cosmetic)) {
+        const cosBadge = document.createElement("span");
+        cosBadge.className = "inline-flex items-center gap-1 text-xs font-semibold text-[#5e3b07] bg-[#f8ecc8]/85 border border-[#c98d1c]/45 rounded-full px-2 py-0.5";
+        const rTag = document.createElement("span");
+        rTag.className = "rare-badge";
+        rTag.textContent = t("cosmeticRareTag", lang);
+        const cTxt = document.createElement("span");
+        cTxt.textContent = cosmeticName(activeChar.cosmetic, lang);
+        cosBadge.append(rTag, cTxt);
+        nameRow.appendChild(cosBadge);
+      }
+
       if (meta.homeCode && COUNTRY_BY_CODE[meta.homeCode]) {
         const hc = COUNTRY_BY_CODE[meta.homeCode];
         const homeChip = document.createElement("span");
-        homeChip.className = "inline-flex items-center gap-1 text-xs text-[#6f5f49]";
+        homeChip.className = "inline-flex items-center gap-1 text-xs text-[var(--muted)]";
         homeChip.appendChild(renderFlagImgOrEmoji(hc.code, hc.name, "flag-thumb"));
         const hTxt = document.createElement("span");
         hTxt.textContent = countryDisplayName(hc, lang);
@@ -419,7 +434,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
 
       if (meta.bio) {
         const bioEl = document.createElement("div");
-        bioEl.className = "text-sm text-[#665b4c] mt-0.5 break-words";
+        bioEl.className = "text-sm text-[var(--muted)] mt-0.5 break-words";
         bioEl.textContent = meta.bio;
         textCol.appendChild(bioEl);
       }
@@ -427,8 +442,8 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
 
       const editBtn = document.createElement("button");
       editBtn.type = "button";
-      editBtn.className = "btn-secondary btn-sm shrink-0";
-      editBtn.textContent = t("profEditBtn", lang);
+      editBtn.className = "btn-primary btn-sm shrink-0";
+      editBtn.textContent = t("profCustomizeBtn", lang);
       editBtn.addEventListener("click", () => {
         editing = true;
         statusBanner = null;
@@ -438,7 +453,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       idCard.appendChild(top);
 
       const xpMeta = document.createElement("div");
-      xpMeta.className = "flex justify-between text-xs text-[#6f5f49] mb-1 tabular-nums";
+      xpMeta.className = "flex justify-between text-xs text-[var(--muted)] mb-1 tabular-nums";
       const xpLeft = document.createElement("span");
       xpLeft.className = "font-semibold";
       xpLeft.textContent = t("profXpVal", lang, { xp: rank.xp });
@@ -458,14 +473,419 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       xpFill.style.width = `${xpPct}%`;
       xpBar.appendChild(xpFill);
       idCard.append(xpMeta, xpBar);
+
+      // Quick Rare Cosmetics Wardrobe right on Profile view
+      const wardWrap = document.createElement("div");
+      wardWrap.className = "mt-4 pt-3 border-t border-[var(--line)]";
+      const wardHead = document.createElement("div");
+      wardHead.className = "flex flex-wrap items-center justify-between gap-2 mb-1.5";
+      const wardTitle = document.createElement("div");
+      wardTitle.className = "text-xs font-bold uppercase tracking-wider text-[var(--muted)]";
+      wardTitle.textContent = t("cosmeticWardrobeTitle", lang);
+      const wardCount = document.createElement("span");
+      wardCount.className = "code-chip text-xs tabular-nums";
+      wardCount.textContent = t("cosmeticWardrobeCount", lang, {
+        done: unlockedCosmetics.size,
+        total: RARE_COSMETICS.length,
+      });
+      wardHead.append(wardTitle, wardCount);
+
+      const wardHint = document.createElement("p");
+      wardHint.className = "text-xs text-[var(--muted)] m-0 mb-2.5";
+      wardHint.textContent = t("cosmeticWardrobeHint", lang);
+
+      const wardGrid = document.createElement("div");
+      wardGrid.className = "cosmetic-grid";
+      for (const cos of RARE_COSMETICS) {
+        const unlocked = unlockedCosmetics.has(cos.id);
+        const equipped = activeChar.cosmetic === cos.id;
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = `cosmetic-card ${equipped ? "active" : ""} ${!unlocked ? "locked" : ""}`;
+
+        const topRow = document.createElement("div");
+        topRow.className = "flex items-center justify-between gap-2";
+        const miniPreview: CharacterAvatarConfig = { ...activeChar, cosmetic: cos.id };
+        topRow.appendChild(renderCharacterPortrait(miniPreview, { size: "sm", showRareGlow: unlocked }));
+        const badge = document.createElement("span");
+        badge.className = unlocked ? "rare-badge" : "text-[11px] font-semibold text-[var(--muted)]";
+        badge.textContent = unlocked
+          ? equipped
+            ? t("cosmeticEquippedBtn", lang)
+            : t("cosmeticRareTag", lang)
+          : `🔒 ${t("cosmeticLockedBadge", lang)}`;
+        topRow.appendChild(badge);
+
+        const nm = document.createElement("div");
+        nm.className = "text-xs font-bold leading-snug";
+        nm.textContent = lang === "ja" ? cos.nameJa : cos.nameEn;
+
+        const req = document.createElement("div");
+        req.className = "text-[11px] text-[var(--muted)] leading-tight";
+        req.textContent = unlocked
+          ? (lang === "ja" ? cos.descJa : cos.descEn)
+          : t("cosmeticUnlockReq", lang, {
+              course: lang === "ja" ? cos.courseJa : cos.courseEn,
+            });
+
+        card.append(topRow, nm, req);
+        card.addEventListener("click", () => {
+          if (!unlocked) {
+            statusBanner = {
+              ok: false,
+              msg: t("cosmeticPreviewNote", lang, {
+                name: lang === "ja" ? cos.nameJa : cos.nameEn,
+                course: lang === "ja" ? cos.courseJa : cos.courseEn,
+              }),
+            };
+            renderBody();
+            return;
+          }
+          const nextCosmetic: RareCosmeticId = equipped ? "none" : cos.id;
+          const updatedChar: CharacterAvatarConfig = {
+            ...activeChar,
+            cosmetic: nextCosmetic,
+          };
+          updateActiveProfileMeta({
+            character: updatedChar,
+            avatar: encodeCharacterCode(updatedChar),
+          });
+          statusBanner = null;
+          onProfileChanged?.();
+          renderBody();
+        });
+        wardGrid.appendChild(card);
+      }
+
+      wardWrap.append(wardHead, wardHint, wardGrid);
+      idCard.appendChild(wardWrap);
     } else {
-      let draftAvatar = meta.avatar;
+      let draftChar: CharacterAvatarConfig = { ...activeChar };
+      if (draftChar.cosmetic !== "none" && !unlockedCosmetics.has(draftChar.cosmetic)) {
+        draftChar.cosmetic = "none";
+      }
+      let previewCosmetic: RareCosmeticId | null = null;
       let draftHome = meta.homeCode;
+
       const form = document.createElement("div");
-      form.className = "space-y-3";
+      form.className = "space-y-4";
+
+      // Character Customizer Header + Live Preview
+      const studioBox = document.createElement("div");
+      studioBox.className = "rounded-2xl p-4 bg-white/55 border border-white/85 space-y-3.5";
+
+      const studioHead = document.createElement("div");
+      studioHead.className = "flex flex-wrap items-center justify-between gap-2";
+      const sTitle = document.createElement("div");
+      sTitle.className = "font-bold text-base";
+      sTitle.style.fontFamily = "var(--font-disp)";
+      sTitle.textContent = t("charCustomTitle", lang);
+      const randBtn = document.createElement("button");
+      randBtn.type = "button";
+      randBtn.className = "btn-secondary btn-sm";
+      randBtn.textContent = `🎲 ${t("charRandomizeBtn", lang)}`;
+      studioHead.append(sTitle, randBtn);
+      studioBox.appendChild(studioHead);
+
+      const studioBody = document.createElement("div");
+      studioBody.className = "flex flex-col sm:flex-row gap-4 items-center sm:items-start";
+
+      const previewCol = document.createElement("div");
+      previewCol.className = "flex flex-col items-center gap-2 shrink-0";
+      const previewSlot = document.createElement("div");
+      const previewCaption = document.createElement("div");
+      previewCaption.className = "text-xs text-center text-[var(--muted)] max-w-[130px]";
+
+      const refreshPreview = () => {
+        const shown: CharacterAvatarConfig = {
+          ...draftChar,
+          cosmetic: previewCosmetic ?? draftChar.cosmetic,
+        };
+        previewSlot.replaceChildren(
+          renderCharacterPortrait(shown, { size: "xl", showRareGlow: shown.cosmetic !== "none" })
+        );
+        if (previewCosmetic && previewCosmetic !== "none") {
+          const def = RARE_COSMETIC_BY_ID[previewCosmetic];
+          previewCaption.textContent = def
+            ? `🔒 ${lang === "ja" ? def.nameJa : def.nameEn}`
+            : "";
+        } else if (draftChar.cosmetic !== "none") {
+          previewCaption.textContent = `✨ ${cosmeticName(draftChar.cosmetic, lang)}`;
+        } else {
+          previewCaption.textContent = t("cosmeticNone", lang);
+        }
+      };
+
+      previewCol.append(previewSlot, previewCaption);
+
+      const controlsCol = document.createElement("div");
+      controlsCol.className = "flex-1 w-full space-y-2.5";
+
+      const renderColorRow = (
+        labelText: string,
+        options: { hex: string; en: string; ja: string }[],
+        currentHex: string,
+        onPick: (hex: string) => void
+      ) => {
+        const row = document.createElement("div");
+        const lbl = document.createElement("div");
+        lbl.className = "text-xs font-semibold text-[var(--muted)] mb-1";
+        lbl.textContent = labelText;
+        const swatches = document.createElement("div");
+        swatches.className = "color-swatch-row";
+        const syncSwatches = () => {
+          swatches.replaceChildren();
+          for (const opt of options) {
+            const sw = document.createElement("button");
+            sw.type = "button";
+            sw.title = lang === "ja" ? opt.ja : opt.en;
+            sw.setAttribute("aria-label", lang === "ja" ? opt.ja : opt.en);
+            sw.className = `color-swatch ${
+              currentHex.toUpperCase() === opt.hex.toUpperCase() ? "active" : ""
+            }`;
+            sw.style.backgroundColor = opt.hex;
+            sw.addEventListener("click", () => {
+              currentHex = opt.hex;
+              onPick(opt.hex);
+              syncSwatches();
+              refreshPreview();
+            });
+            swatches.appendChild(sw);
+          }
+        };
+        syncSwatches();
+        row.append(lbl, swatches);
+        return { row, sync: (nextHex: string) => { currentHex = nextHex; syncSwatches(); } };
+      };
+
+      const renderStyleRow = <T extends string>(
+        labelText: string,
+        options: { id: T; en: string; ja: string }[],
+        currentVal: T,
+        onPick: (id: T) => void
+      ) => {
+        const row = document.createElement("div");
+        const lbl = document.createElement("div");
+        lbl.className = "text-xs font-semibold text-[var(--muted)] mb-1";
+        lbl.textContent = labelText;
+        const chips = document.createElement("div");
+        chips.className = "chip-row";
+        const syncChips = () => {
+          chips.replaceChildren();
+          for (const opt of options) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = currentVal === opt.id ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+            b.textContent = lang === "ja" ? opt.ja : opt.en;
+            b.addEventListener("click", () => {
+              currentVal = opt.id;
+              onPick(opt.id);
+              syncChips();
+              refreshPreview();
+            });
+            chips.appendChild(b);
+          }
+        };
+        syncChips();
+        row.append(lbl, chips);
+        return { row, sync: (nextVal: T) => { currentVal = nextVal; syncChips(); } };
+      };
+
+      const genderCtrl = renderStyleRow(
+        t("charGender", lang),
+        GENDER_OPTIONS,
+        draftChar.gender,
+        (id) => { draftChar.gender = id; }
+      );
+      const skinCtrl = renderColorRow(
+        t("charSkinTone", lang),
+        SKIN_TONES,
+        draftChar.skinTone,
+        (hex) => { draftChar.skinTone = hex; }
+      );
+      const hairStyleCtrl = renderStyleRow(
+        t("charHairStyle", lang),
+        HAIR_STYLES,
+        draftChar.hairStyle,
+        (id) => { draftChar.hairStyle = id; }
+      );
+      const hairColorCtrl = renderColorRow(
+        t("charHairColor", lang),
+        HAIR_COLORS,
+        draftChar.hairColor,
+        (hex) => { draftChar.hairColor = hex; }
+      );
+      const eyeCtrl = renderColorRow(
+        t("charEyeColor", lang),
+        EYE_COLORS,
+        draftChar.eyeColor,
+        (hex) => { draftChar.eyeColor = hex; }
+      );
+      const outfitCtrl = renderColorRow(
+        t("charOutfitColor", lang),
+        OUTFIT_COLORS,
+        draftChar.outfitColor,
+        (hex) => { draftChar.outfitColor = hex; }
+      );
+      const bgCtrl = renderColorRow(
+        t("charBgColor", lang),
+        BG_COLORS,
+        draftChar.bgColor,
+        (hex) => { draftChar.bgColor = hex; }
+      );
+      const exprCtrl = renderStyleRow(
+        t("charExpression", lang),
+        CHARACTER_EXPRESSIONS,
+        draftChar.expression,
+        (id) => { draftChar.expression = id; }
+      );
+      const quirkCtrl = renderStyleRow(
+        t("charQuirk", lang),
+        CHARACTER_QUIRKS,
+        draftChar.quirk,
+        (id) => { draftChar.quirk = id; }
+      );
+
+      controlsCol.append(
+        genderCtrl.row,
+        skinCtrl.row,
+        hairStyleCtrl.row,
+        hairColorCtrl.row,
+        eyeCtrl.row,
+        outfitCtrl.row,
+        bgCtrl.row,
+        exprCtrl.row,
+        quirkCtrl.row
+      );
+      studioBody.append(previewCol, controlsCol);
+      studioBox.appendChild(studioBody);
+
+      // Cosmetics Picker inside Editor
+      const cosSection = document.createElement("div");
+      cosSection.className = "pt-2 border-t border-[var(--line)]";
+      const cosHdr = document.createElement("div");
+      cosHdr.className = "flex flex-wrap items-center justify-between gap-2 mb-2";
+      const cosTitle = document.createElement("div");
+      cosTitle.className = "text-xs font-bold uppercase tracking-wider text-[var(--muted)]";
+      cosTitle.textContent = `${t("cosmeticWardrobeTitle", lang)} (${unlockedCosmetics.size}/${RARE_COSMETICS.length})`;
+      const noneBtn = document.createElement("button");
+      noneBtn.type = "button";
+      noneBtn.className = draftChar.cosmetic === "none" ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      noneBtn.textContent = t("cosmeticNone", lang);
+      cosHdr.append(cosTitle, noneBtn);
+      cosSection.appendChild(cosHdr);
+
+      const previewNoteEl = document.createElement("div");
+      previewNoteEl.className =
+        "text-xs font-semibold text-[#5e3b07] bg-[rgba(180,120,40,0.1)] border border-[rgba(180,120,40,0.28)] rounded-lg p-2 mb-2 hidden";
+      cosSection.appendChild(previewNoteEl);
+
+      const cosGrid = document.createElement("div");
+      cosGrid.className = "cosmetic-grid";
+
+      const syncCosmeticGrid = () => {
+        noneBtn.className =
+          draftChar.cosmetic === "none" && !previewCosmetic
+            ? "btn-primary btn-sm"
+            : "btn-secondary btn-sm";
+        if (previewCosmetic && previewCosmetic !== "none") {
+          const def = RARE_COSMETIC_BY_ID[previewCosmetic];
+          previewNoteEl.classList.remove("hidden");
+          previewNoteEl.textContent = def
+            ? t("cosmeticPreviewNote", lang, {
+                name: lang === "ja" ? def.nameJa : def.nameEn,
+                course: lang === "ja" ? def.courseJa : def.courseEn,
+              })
+            : "";
+        } else {
+          previewNoteEl.classList.add("hidden");
+        }
+
+        cosGrid.replaceChildren();
+        for (const cos of RARE_COSMETICS) {
+          const unlocked = unlockedCosmetics.has(cos.id);
+          const selected = draftChar.cosmetic === cos.id && !previewCosmetic;
+          const isPreview = previewCosmetic === cos.id;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = `cosmetic-card ${selected ? "active" : ""} ${!unlocked ? "locked" : ""} ${
+            isPreview ? "previewing" : ""
+          }`;
+
+          const topLine = document.createElement("div");
+          topLine.className = "flex items-center justify-between gap-1.5";
+          topLine.appendChild(
+            renderCharacterPortrait(
+              { ...draftChar, cosmetic: cos.id },
+              { size: "sm", showRareGlow: unlocked }
+            )
+          );
+          const tag = document.createElement("span");
+          tag.className = unlocked ? "rare-badge" : "text-[11px] font-semibold text-[var(--muted)]";
+          tag.textContent = unlocked
+            ? selected
+              ? t("cosmeticEquippedBtn", lang)
+              : t("cosmeticRareTag", lang)
+            : `🔒 ${t("cosmeticLockedBadge", lang)}`;
+          topLine.appendChild(tag);
+
+          const nm = document.createElement("div");
+          nm.className = "text-xs font-bold leading-snug";
+          nm.textContent = lang === "ja" ? cos.nameJa : cos.nameEn;
+
+          const sub = document.createElement("div");
+          sub.className = "text-[11px] text-[var(--muted)] leading-tight";
+          sub.textContent = unlocked
+            ? (lang === "ja" ? cos.descJa : cos.descEn)
+            : t("cosmeticUnlockReq", lang, {
+                course: lang === "ja" ? cos.courseJa : cos.courseEn,
+              });
+
+          btn.append(topLine, nm, sub);
+          btn.addEventListener("click", () => {
+            if (unlocked) {
+              previewCosmetic = null;
+              draftChar.cosmetic = draftChar.cosmetic === cos.id ? "none" : cos.id;
+            } else {
+              previewCosmetic = previewCosmetic === cos.id ? null : cos.id;
+            }
+            refreshPreview();
+            syncCosmeticGrid();
+          });
+          cosGrid.appendChild(btn);
+        }
+      };
+
+      noneBtn.addEventListener("click", () => {
+        previewCosmetic = null;
+        draftChar.cosmetic = "none";
+        refreshPreview();
+        syncCosmeticGrid();
+      });
+
+      randBtn.addEventListener("click", () => {
+        draftChar = randomCharacterConfig(draftChar.cosmetic);
+        genderCtrl.sync(draftChar.gender);
+        skinCtrl.sync(draftChar.skinTone);
+        hairStyleCtrl.sync(draftChar.hairStyle);
+        hairColorCtrl.sync(draftChar.hairColor);
+        eyeCtrl.sync(draftChar.eyeColor);
+        outfitCtrl.sync(draftChar.outfitColor);
+        bgCtrl.sync(draftChar.bgColor);
+        exprCtrl.sync(draftChar.expression);
+        quirkCtrl.sync(draftChar.quirk);
+        refreshPreview();
+        syncCosmeticGrid();
+      });
+
+      refreshPreview();
+      syncCosmeticGrid();
+      cosSection.appendChild(cosGrid);
+      studioBox.appendChild(cosSection);
+      form.appendChild(studioBox);
 
       const nameLbl = document.createElement("label");
-      nameLbl.className = "block text-xs font-semibold text-[#665b4c]";
+      nameLbl.className = "block text-xs font-semibold text-[var(--muted)]";
       nameLbl.textContent = t("profNameLabel", lang);
       const nameInput = document.createElement("input");
       nameInput.type = "text";
@@ -473,13 +893,14 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       nameInput.className = "text-input mt-1";
       nameInput.value = meta.name;
       nameInput.placeholder = t("profNamePh", lang);
-      form.append(nameLbl, nameInput);
+      nameLbl.appendChild(nameInput);
+      form.appendChild(nameLbl);
 
       const homeLbl = document.createElement("label");
-      homeLbl.className = "block text-xs font-semibold text-[#665b4c]";
+      homeLbl.className = "block text-xs font-semibold text-[var(--muted)]";
       homeLbl.textContent = t("profHomeLabel", lang);
       const homeSel = document.createElement("select");
-      homeSel.className = "select-input mt-1";
+      homeSel.className = "select-input mt-1 w-full";
       const optNone = document.createElement("option");
       optNone.value = "";
       optNone.textContent = t("profHomeNone", lang);
@@ -494,58 +915,14 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
         homeSel.appendChild(o);
       }
       homeSel.value = draftHome;
-      form.append(homeLbl, homeSel);
-
-      const avLbl = document.createElement("div");
-      avLbl.className = "text-xs font-semibold text-[#665b4c]";
-      avLbl.textContent = t("profAvatarLabel", lang);
-      const avRow = document.createElement("div");
-      avRow.className = "flex flex-wrap gap-1.5 mt-1";
-      const syncAvatarChips = () => {
-        avRow.replaceChildren();
-        for (const em of PROFILE_AVATARS) {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = draftAvatar === em ? "btn-primary btn-sm" : "btn-secondary btn-sm";
-          b.textContent = em;
-          b.addEventListener("click", () => {
-            draftAvatar = em;
-            syncAvatarChips();
-          });
-          avRow.appendChild(b);
-        }
-        if (draftHome && COUNTRY_BY_CODE[draftHome]) {
-          const bFlag = document.createElement("button");
-          bFlag.type = "button";
-          const flagKey = `flag:${draftHome}`;
-          bFlag.className =
-            draftAvatar === flagKey
-              ? "btn-primary btn-sm inline-flex items-center gap-1.5"
-              : "btn-secondary btn-sm inline-flex items-center gap-1.5";
-          const hc = COUNTRY_BY_CODE[draftHome];
-          bFlag.appendChild(renderFlagImgOrEmoji(hc.code, hc.name, "flag-thumb"));
-          const sp = document.createElement("span");
-          sp.textContent = t("profUseHomeFlag", lang);
-          bFlag.appendChild(sp);
-          bFlag.addEventListener("click", () => {
-            draftAvatar = flagKey;
-            syncAvatarChips();
-          });
-          avRow.appendChild(bFlag);
-        }
-      };
       homeSel.addEventListener("change", () => {
         draftHome = homeSel.value;
-        if (draftAvatar.startsWith("flag:")) {
-          draftAvatar = draftHome ? `flag:${draftHome}` : "🌍";
-        }
-        syncAvatarChips();
       });
-      syncAvatarChips();
-      form.append(avLbl, avRow);
+      homeLbl.appendChild(homeSel);
+      form.appendChild(homeLbl);
 
       const bioLbl = document.createElement("label");
-      bioLbl.className = "block text-xs font-semibold text-[#665b4c]";
+      bioLbl.className = "block text-xs font-semibold text-[var(--muted)]";
       bioLbl.textContent = t("profBioLabel", lang);
       const bioInput = document.createElement("input");
       bioInput.type = "text";
@@ -553,7 +930,8 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       bioInput.className = "text-input mt-1";
       bioInput.value = meta.bio;
       bioInput.placeholder = t("profBioPh", lang);
-      form.append(bioLbl, bioInput);
+      bioLbl.appendChild(bioInput);
+      form.appendChild(bioLbl);
 
       const actRow = document.createElement("div");
       actRow.className = "flex flex-wrap gap-2 pt-1";
@@ -564,7 +942,8 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       saveBtn.addEventListener("click", () => {
         updateActiveProfileMeta({
           name: nameInput.value.trim() || t("profDefaultName", lang),
-          avatar: draftAvatar,
+          character: draftChar,
+          avatar: encodeCharacterCode(draftChar),
           homeCode: draftHome,
           bio: bioInput.value.trim(),
         });
@@ -594,7 +973,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
     detSync.appendChild(syncSummary);
 
     const syncHint = document.createElement("p");
-    syncHint.className = "text-xs text-[#665b4c] mt-0 mb-3";
+    syncHint.className = "text-xs text-[var(--muted)] mt-0 mb-3";
     syncHint.textContent = t("profSyncHint", lang);
     detSync.appendChild(syncHint);
 
@@ -712,9 +1091,9 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       const slug = (meta.name || "profile").toLowerCase().replace(/[^a-z0-9]+/g, "-");
       const a = document.createElement("a");
       a.href = url;
-      a.download = `world-geo-${slug || "profile"}-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `georize-${slug || "profile"}-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
 
     const impInput = document.createElement("input");
@@ -902,7 +1281,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       const spLeft = document.createElement("span");
       spLeft.textContent = `${mastered ? "✓ " : ""}${regionDisplayName(reg, lang)}`;
       const spRight = document.createElement("span");
-      spRight.className = "tabular-nums text-[#665b4c]";
+      spRight.className = "tabular-nums text-[var(--muted)]";
       spRight.textContent = `${doneCount}/${lessons.length} · ${regProg ? `${regProg.best}%` : "—"}`;
       topLine.append(spLeft, spRight);
       const trk = document.createElement("div");
@@ -935,7 +1314,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       const spLeft = document.createElement("span");
       spLeft.textContent = `${mastered ? "✓ " : ""}${regionDisplayName(reg, lang)}`;
       const spRight = document.createElement("span");
-      spRight.className = "tabular-nums text-[#665b4c]";
+      spRight.className = "tabular-nums text-[var(--muted)]";
       spRight.textContent = `${doneCount}/${lessons.length} · ${regProg ? `${regProg.best}%` : "—"}`;
       topLine.append(spLeft, spRight);
       const trk = document.createElement("div");
@@ -963,7 +1342,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
     detTrouble.appendChild(trSum);
     if (trouble.length === 0) {
       const p = document.createElement("p");
-      p.className = "text-sm text-[#6f5f49] m-0";
+      p.className = "text-sm text-[var(--muted)] m-0";
       p.textContent = t("profNoData", lang);
       detTrouble.appendChild(p);
     } else {
@@ -992,7 +1371,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
     detRecent.appendChild(recSum);
     if (hist.games.length === 0) {
       const p = document.createElement("p");
-      p.className = "text-sm text-[#6f5f49] m-0";
+      p.className = "text-sm text-[var(--muted)] m-0";
       p.textContent = t("profNoData", lang);
       detRecent.appendChild(p);
     } else {

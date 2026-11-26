@@ -17,6 +17,12 @@ import {
   subRegionDisplayName,
   t,
 } from "../i18n";
+import {
+  decodeCharacterCode,
+  encodeCharacterCode,
+  renderCharacterPortrait,
+} from "../avatarCharacter";
+import { getEffectiveCharacter } from "../cosmetics";
 import { MapView, WORLD } from "../mapEngine";
 import type { MascotGuide } from "../mascot";
 import { ALL_REGIONS, getActiveProfileMeta, getDuelStats, recordDuelMatch } from "../storage";
@@ -180,8 +186,18 @@ export class DuelController {
   }
 
   private getAvatar(): string {
-    const meta = getActiveProfileMeta();
-    return meta.avatar || "🌍";
+    return encodeCharacterCode(getEffectiveCharacter(getActiveProfileMeta()));
+  }
+
+  private renderPlayerAvatar(avatarStr: string, size: "xs" | "sm" = "sm"): HTMLElement {
+    const decoded = decodeCharacterCode(avatarStr);
+    if (decoded) {
+      return renderCharacterPortrait(decoded, { size });
+    }
+    const av = document.createElement("span");
+    av.className = size === "sm" ? "text-lg shrink-0" : "text-base shrink-0";
+    av.textContent = avatarStr.startsWith("flag:") ? "🏳️" : avatarStr || "🌍";
+    return av;
   }
 
   isRunning(): boolean {
@@ -366,6 +382,20 @@ export class DuelController {
 
     if (type === "session:welcome") {
       this.myPlayerId = typeof msg.playerId === "string" ? msg.playerId : null;
+      this.room = null;
+      this.renderedPlayKey = null;
+      this.recordedMatchKey = null;
+      this.feedbackMessage = null;
+      this.cooldownUntil = 0;
+      this.scoreboardHost = null;
+      this.timerFillEl = null;
+      this.timerSecEl = null;
+      this.countdownNumEl = null;
+      this.feedbackEl = null;
+      this.playInputEl = null;
+      this.stopRaf();
+      this.clearDriveKeys();
+      this.destroyMap();
       if (Array.isArray(msg.rooms)) {
         this.openRooms = msg.rooms as OpenRoomSummary[];
       }
@@ -546,7 +576,7 @@ export class DuelController {
     if (this.errorMessage) {
       const errBox = document.createElement("div");
       errBox.className =
-        "mb-4 rounded-xl px-4 py-2.5 text-xs font-semibold text-[#a63426] bg-[rgba(166,52,38,0.1)] border border-[#a63426]/30";
+        "mb-4 rounded-xl px-4 py-2.5 text-xs font-semibold text-[#8f2419] bg-[rgba(166,52,38,0.1)] border border-[rgba(143,36,25,0.3)]";
       errBox.textContent = this.errorMessage;
       this.root.appendChild(errBox);
     }
@@ -906,7 +936,7 @@ export class DuelController {
     if (this.errorMessage) {
       const errBox = document.createElement("div");
       errBox.className =
-        "mb-4 rounded-xl px-4 py-2.5 text-xs font-semibold text-[#a63426] bg-[rgba(166,52,38,0.1)] border border-[#a63426]/30";
+        "mb-4 rounded-xl px-4 py-2.5 text-xs font-semibold text-[#8f2419] bg-[rgba(166,52,38,0.1)] border border-[rgba(143,36,25,0.3)]";
       errBox.textContent = this.errorMessage;
       this.root.appendChild(errBox);
     }
@@ -928,29 +958,27 @@ export class DuelController {
         "flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 bg-white/65 border border-white/90";
       const leftP = document.createElement("div");
       leftP.className = "flex items-center gap-2 min-w-0";
-      const av = document.createElement("span");
-      av.className = "text-lg shrink-0";
-      av.textContent = p.avatar.startsWith("flag:") ? "🏳️" : p.avatar;
+      const av = this.renderPlayerAvatar(p.avatar, "sm");
       const nm = document.createElement("span");
       nm.className = "font-bold text-sm truncate";
       nm.textContent = p.name;
       leftP.append(av, nm);
       if (p.id === this.myPlayerId) {
         const youTag = document.createElement("span");
-        youTag.className = "text-[11px] font-bold px-2 py-0.5 rounded-full bg-[var(--accent)]/12 text-[var(--accent)]";
+        youTag.className = "text-[11px] font-bold px-2 py-0.5 rounded-full bg-[rgba(115,32,12,0.12)] text-[var(--accent)]";
         youTag.textContent = t("duelYouTag", lang);
         leftP.appendChild(youTag);
       }
       if (p.id === room.hostId) {
         const hTag = document.createElement("span");
-        hTag.className = "text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#b57b14]/15 text-[#8a5d0a]";
+        hTag.className = "text-[11px] font-bold px-2 py-0.5 rounded-full bg-[rgba(181,123,20,0.16)] text-[#5e3b07]";
         hTag.textContent = t("duelHostTag", lang);
         leftP.appendChild(hTag);
       }
 
       const rightTag = document.createElement("span");
       rightTag.className = p.ready
-        ? "text-xs font-bold px-2.5 py-1 rounded-full bg-[#2f6633]/15 text-[#2f6633] shrink-0"
+        ? "text-xs font-bold px-2.5 py-1 rounded-full bg-[rgba(31,87,36,0.15)] text-[#1f5724] shrink-0"
         : "text-xs font-semibold px-2.5 py-1 rounded-full bg-black/5 text-[var(--muted)] shrink-0";
       rightTag.textContent = p.ready ? t("duelReadyTag", lang) : t("duelWaitingTag", lang);
 
@@ -1351,7 +1379,8 @@ export class DuelController {
             stage.className = "flag-stage flex-col gap-2.5 mb-4 text-center";
             stage.appendChild(renderFlagImgOrEmoji(country.code, country.name, "flag-img-lg"));
             const cTitle = document.createElement("div");
-            cTitle.className = "text-xl font-bold font-[var(--font-disp)]";
+            cTitle.className = "text-xl font-bold";
+            cTitle.style.fontFamily = "var(--font-disp)";
             cTitle.textContent = countryDisplayName(country, lang);
             stage.appendChild(cTitle);
             this.root.appendChild(stage);
@@ -1368,9 +1397,9 @@ export class DuelController {
       banner.className = `rounded-2xl px-4 py-3 mb-4 flex flex-wrap items-center justify-between gap-3 border ${
         room.roundWinnerId
           ? wonByMe
-            ? "bg-[#2f6633]/15 border-[#2f6633]/40 text-[#235027]"
-            : "bg-[#b57b14]/15 border-[#b57b14]/40 text-[#724b08]"
-          : "bg-[#a63426]/12 border-[#a63426]/35 text-[#8a2619]"
+            ? "bg-[rgba(31,87,36,0.15)] border-[rgba(31,87,36,0.4)] text-[#1b441f]"
+            : "bg-[rgba(181,123,20,0.15)] border-[rgba(181,123,20,0.4)] text-[#5e3b07]"
+          : "bg-[rgba(166,52,38,0.12)] border-[rgba(143,36,25,0.35)] text-[#7d1d14]"
       }`;
       const leftB = document.createElement("div");
       leftB.className = "flex items-center gap-3 font-bold text-sm";
@@ -1397,7 +1426,7 @@ export class DuelController {
     } else if (room.status === "playing" && round) {
       const fb = document.createElement("div");
       fb.className =
-        "mb-3 rounded-xl px-3.5 py-2 text-xs font-bold text-[#a63426] bg-[rgba(166,52,38,0.1)] border border-[#a63426]/25";
+        "mb-3 rounded-xl px-3.5 py-2 text-xs font-bold text-[#8f2419] bg-[rgba(166,52,38,0.1)] border border-[rgba(143,36,25,0.28)]";
       fb.style.display = "none";
       this.feedbackEl = fb;
       this.refreshFeedbackUI();
@@ -1426,6 +1455,7 @@ export class DuelController {
         this.root.appendChild(dGrid);
 
         this.driveKeyListener = (e: KeyboardEvent) => {
+          if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
           if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
           if (e.key === "l" || e.key === "L" || e.key === "ArrowLeft") sendDrive("L");
           else if (e.key === "r" || e.key === "R" || e.key === "ArrowRight") sendDrive("R");
@@ -1551,16 +1581,14 @@ export class DuelController {
     sorted.forEach((p, idx) => {
       const row = document.createElement("div");
       row.className = `glass-panel flex flex-wrap items-center justify-between gap-3 py-3 px-4 ${
-        idx === 0 && p.score > 0 ? "border-[var(--accent)]/50" : ""
+        idx === 0 && p.score > 0 ? "border-[rgba(115,32,12,0.5)]" : ""
       }`;
       const left = document.createElement("div");
       left.className = "flex items-center gap-3";
       const rank = document.createElement("span");
       rank.className = "lesson-badge " + (idx === 0 && p.score > 0 ? "done" : "");
       rank.textContent = String(idx + 1);
-      const av = document.createElement("span");
-      av.className = "text-xl";
-      av.textContent = p.avatar.startsWith("flag:") ? "🏳️" : p.avatar;
+      const av = this.renderPlayerAvatar(p.avatar, "sm");
       const nm = document.createElement("span");
       nm.className = "font-bold text-base";
       nm.textContent = `${p.name}${p.id === this.myPlayerId ? ` (${t("duelYouTag", lang)})` : ""}`;

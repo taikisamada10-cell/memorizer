@@ -167,6 +167,7 @@ function buildCurrentSnapshot(fallbackName: string): NetlifyGeoSnapshot {
     meta: {
       name: cleanName,
       avatar: activeMeta.avatar || "🌍",
+      character: activeMeta.character,
       homeCode: activeMeta.homeCode || "",
       bio: activeMeta.bio || "",
     },
@@ -394,6 +395,7 @@ function persistCurrentAccountRecord(): boolean {
   existing.meta = {
     name: activeMeta.name,
     avatar: activeMeta.avatar,
+    character: activeMeta.character,
     homeCode: activeMeta.homeCode,
     bio: activeMeta.bio,
   };
@@ -594,6 +596,7 @@ export async function signUpWithUsername(
     const metaPatch: Partial<ProfileMeta> = {
       name: cleanName,
       avatar: currentMeta.avatar || "🌍",
+      character: currentMeta.character,
       homeCode: currentMeta.homeCode || "",
       bio: currentMeta.bio || "",
     };

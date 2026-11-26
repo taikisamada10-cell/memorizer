@@ -8,6 +8,11 @@ import {
   subRegionDisplayName,
   t,
 } from "../i18n";
+import {
+  type CourseCosmeticId,
+  getUnlockedCosmeticsSet,
+  renderCourseUnlockBanner,
+} from "../cosmetics";
 import type { MascotGuide } from "../mascot";
 import {
   ALL_REGIONS,
@@ -17,6 +22,7 @@ import {
   saveGeoFactsStats,
 } from "../storage";
 import type { Country, CountryFact, Lang, Lesson, ListMode, RegionId } from "../types";
+import { openProfileDialog } from "./profileDialog";
 import { renderFlagImgOrEmoji } from "./resultsAnalysis";
 
 export type GeoTrack = "tld" | "drive" | "sub";
@@ -78,6 +84,7 @@ export class GeoFactsController {
   private idx = 0;
   private answers: GeoAnswer[] = [];
   private finished = false;
+  private newlyUnlockedCosmetic: CourseCosmeticId | null = null;
   private draftAnswer = "";
   private onReturnToLearn: (() => void) | null = null;
   private keyListener: ((e: KeyboardEvent) => void) | null = null;
@@ -440,6 +447,7 @@ export class GeoFactsController {
     this.idx = 0;
     this.answers = [];
     this.finished = false;
+    this.newlyUnlockedCosmetic = null;
     this.draftAnswer = "";
     this.runCtx = ctx;
     this.mascot.say("quizStart");
@@ -525,6 +533,7 @@ export class GeoFactsController {
       this.root.appendChild(grid);
 
       this.keyListener = (e) => {
+        if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
         if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
         const k = e.key.toLowerCase();
         if (k === "l" || k === "1") {
@@ -670,6 +679,7 @@ export class GeoFactsController {
     saveGeoFactsStats(stats);
 
     if (this.runCtx && (this.runCtx.kind === "lesson" || this.runCtx.kind === "region")) {
+      const beforeCosmetics = getUnlockedCosmeticsSet();
       const learn = getGeoFactsLearn();
       const passed = pct >= (this.runCtx.kind === "lesson" ? 80 : 85) && allAnswered;
       const bucket = this.runCtx.kind === "lesson" ? learn.lessons : learn.regions;
@@ -681,6 +691,13 @@ export class GeoFactsController {
         tries: prev.tries + 1,
       };
       saveGeoFactsLearn(learn);
+      const afterCosmetics = getUnlockedCosmeticsSet();
+      for (const cid of afterCosmetics) {
+        if (!beforeCosmetics.has(cid)) {
+          this.newlyUnlockedCosmetic = cid;
+          break;
+        }
+      }
       if (passed) {
         this.mascot.setMood("cheer", 2400);
         this.mascot.say("pass");
@@ -745,7 +762,7 @@ export class GeoFactsController {
     ) {
       const banner = document.createElement("div");
       banner.className =
-        "glass-panel mb-4 border-[var(--good)]/45 flex flex-wrap items-center justify-between gap-3";
+        "glass-panel mb-4 border-[rgba(22,82,27,0.45)] flex flex-wrap items-center justify-between gap-3";
       const info = document.createElement("div");
       const heading = document.createElement("div");
       heading.className = "text-[var(--good)] font-bold text-base";
@@ -763,6 +780,20 @@ export class GeoFactsController {
       });
       banner.append(info, btnFinal);
       this.root.appendChild(banner);
+    }
+
+    if (this.newlyUnlockedCosmetic) {
+      this.root.appendChild(
+        renderCourseUnlockBanner(
+          this.newlyUnlockedCosmetic,
+          lang,
+          () => window.dispatchEvent(new Event("worldquiz:profile-updated")),
+          () =>
+            openProfileDialog(lang, () =>
+              window.dispatchEvent(new Event("worldquiz:profile-updated"))
+            )
+        )
+      );
     }
 
     const actions = document.createElement("div");

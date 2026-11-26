@@ -7,6 +7,11 @@ import {
   getAcLessonsForRegion,
 } from "../data/areaCodes";
 import { isAreaCodeStateCorrect, norm, parseAreaCodeInput, t, tList } from "../i18n";
+import {
+  type CourseCosmeticId,
+  getUnlockedCosmeticsSet,
+  renderCourseUnlockBanner,
+} from "../cosmetics";
 import type { MascotGuide } from "../mascot";
 import {
   clearAreaCodeProgress,
@@ -17,6 +22,7 @@ import {
 } from "../storage";
 import type { AreaCodeLesson, AreaCodeState, Lang } from "../types";
 import { US_ATLAS, buildUsSvgMap, loadUsAtlas } from "../usMapEngine";
+import { openProfileDialog } from "./profileDialog";
 
 interface TileMapOptions {
   mini?: boolean;
@@ -161,6 +167,7 @@ export class AreaCodesController {
   private qStartMs = 0;
   private answers: AcAnswer[] = [];
   private finished = false;
+  private newlyUnlockedCosmetic: CourseCosmeticId | null = null;
   private draftAnswer = "";
   private onReturnToLearn: (() => void) | null = null;
 
@@ -890,6 +897,7 @@ export class AreaCodesController {
     this.idx = 0;
     this.answers = [];
     this.finished = false;
+    this.newlyUnlockedCosmetic = null;
     this.draftAnswer = "";
     this.runCtx = ctx;
     this.qStartMs = performance.now();
@@ -1133,6 +1141,7 @@ export class AreaCodesController {
     saveAreaCodeStats(stats);
 
     if (this.runCtx && (this.runCtx.kind === "lesson" || this.runCtx.kind === "region")) {
+      const beforeCosmetics = getUnlockedCosmeticsSet();
       const learn = getAreaCodeLearn();
       const passed = pct >= (this.runCtx.kind === "lesson" ? 80 : 85) && allAnswered;
       const bucket = this.runCtx.kind === "lesson" ? learn.lessons : learn.regions;
@@ -1144,6 +1153,13 @@ export class AreaCodesController {
         tries: prev.tries + 1,
       };
       saveAreaCodeLearn(learn);
+      const afterCosmetics = getUnlockedCosmeticsSet();
+      for (const cid of afterCosmetics) {
+        if (!beforeCosmetics.has(cid)) {
+          this.newlyUnlockedCosmetic = cid;
+          break;
+        }
+      }
       if (passed) {
         this.mascot.setMood("cheer", 2400);
         this.mascot.say("pass");
@@ -1195,7 +1211,7 @@ export class AreaCodesController {
     ) {
       const banner = document.createElement("div");
       banner.className =
-        "glass-panel mb-4 border-[var(--good)]/45 flex flex-wrap items-center justify-between gap-3";
+        "glass-panel mb-4 border-[rgba(22,82,27,0.45)] flex flex-wrap items-center justify-between gap-3";
       const info = document.createElement("div");
       const heading = document.createElement("div");
       heading.className = "text-[var(--good)] font-bold text-base";
@@ -1213,6 +1229,20 @@ export class AreaCodesController {
       });
       banner.append(info, btnFinal);
       this.root.appendChild(banner);
+    }
+
+    if (this.newlyUnlockedCosmetic) {
+      this.root.appendChild(
+        renderCourseUnlockBanner(
+          this.newlyUnlockedCosmetic,
+          lang,
+          () => window.dispatchEvent(new Event("worldquiz:profile-updated")),
+          () =>
+            openProfileDialog(lang, () =>
+              window.dispatchEvent(new Event("worldquiz:profile-updated"))
+            )
+        )
+      );
     }
 
     const actions = document.createElement("div");

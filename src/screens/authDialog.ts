@@ -144,7 +144,7 @@ export function openAuthDialog(
     if (accountState.errorKey === "accNetlifyUnavailable") {
       const warn = document.createElement("div");
       warn.className =
-        "text-xs font-semibold text-[#8a4f17] bg-[rgba(180,120,40,0.1)] border border-[#b47828]/25 rounded-lg p-2.5 mt-3";
+        "text-xs font-semibold text-[#5e3b07] bg-[rgba(180,120,40,0.1)] border border-[rgba(180,120,40,0.28)] rounded-lg p-2.5 mt-3";
       warn.textContent = t("accNetlifyUnavailable", lang);
       netlifyBox.appendChild(warn);
     }
@@ -181,7 +181,7 @@ export function openAuthDialog(
     form.className = "space-y-2.5";
 
     const uLbl = document.createElement("label");
-    uLbl.className = "block text-xs font-semibold text-[#665b4c]";
+    uLbl.className = "block text-xs font-semibold text-[var(--muted)]";
     uLbl.textContent = `${t("accUsernameLabel", lang)} (${t("accUsernameHint", lang)})`;
     const uInp = document.createElement("input");
     uInp.type = "text";
@@ -197,7 +197,7 @@ export function openAuthDialog(
     form.appendChild(uLbl);
 
     const pLbl = document.createElement("label");
-    pLbl.className = "block text-xs font-semibold text-[#665b4c]";
+    pLbl.className = "block text-xs font-semibold text-[var(--muted)]";
     pLbl.textContent = t("accPasswordLabel", lang);
     const pInp = document.createElement("input");
     pInp.type = "password";
@@ -215,7 +215,7 @@ export function openAuthDialog(
     let confInp: HTMLInputElement | null = null;
     if (authTab === "signup") {
       const cLbl = document.createElement("label");
-      cLbl.className = "block text-xs font-semibold text-[#665b4c]";
+      cLbl.className = "block text-xs font-semibold text-[var(--muted)]";
       cLbl.textContent = t("accConfirmLabel", lang);
       confInp = document.createElement("input");
       confInp.type = "password";
@@ -234,7 +234,7 @@ export function openAuthDialog(
     if (accountState.errorKey && accountState.errorKey !== "accNetlifyUnavailable") {
       const errBox = document.createElement("div");
       errBox.className =
-        "text-xs font-semibold text-[#a63426] bg-[rgba(166,52,38,0.08)] border border-[#a63426]/25 rounded-lg p-2.5";
+        "text-xs font-semibold text-[#8f2419] bg-[rgba(166,52,38,0.08)] border border-[rgba(166,52,38,0.28)] rounded-lg p-2.5";
       errBox.textContent = t(accountState.errorKey, lang);
       form.appendChild(errBox);
     }

@@ -7,6 +7,11 @@ import {
   regionDisplayName,
   t,
 } from "../i18n";
+import {
+  type CourseCosmeticId,
+  getUnlockedCosmeticsSet,
+  renderCourseUnlockBanner,
+} from "../cosmetics";
 import type { MascotGuide } from "../mascot";
 import {
   ALL_REGIONS,
@@ -17,6 +22,7 @@ import {
   saveCapitalsStats,
 } from "../storage";
 import type { Country, Lang, Lesson, ListMode, RegionId } from "../types";
+import { openProfileDialog } from "./profileDialog";
 import { renderFlagImgOrEmoji } from "./resultsAnalysis";
 
 type CapDirection = "c2c" | "cap2c" | "mixed";
@@ -62,6 +68,7 @@ export class CapitalsController {
   private idx = 0;
   private answers: CapAnswer[] = [];
   private finished = false;
+  private newlyUnlockedCosmetic: CourseCosmeticId | null = null;
   private draftAnswer = "";
   private onReturnToLearn: (() => void) | null = null;
 
@@ -506,6 +513,7 @@ export class CapitalsController {
     this.idx = 0;
     this.answers = [];
     this.finished = false;
+    this.newlyUnlockedCosmetic = null;
     this.draftAnswer = "";
     this.runCtx = ctx;
     this.mascot.say("quizStart");
@@ -647,6 +655,7 @@ export class CapitalsController {
     saveCapitalsStats(stats);
 
     if (this.runCtx && (this.runCtx.kind === "lesson" || this.runCtx.kind === "region")) {
+      const beforeCosmetics = getUnlockedCosmeticsSet();
       const learn = getCapitalsLearn();
       const passed = pct >= (this.runCtx.kind === "lesson" ? 80 : 85) && allAnswered;
       const bucket = this.runCtx.kind === "lesson" ? learn.lessons : learn.regions;
@@ -658,6 +667,13 @@ export class CapitalsController {
         tries: prev.tries + 1,
       };
       saveCapitalsLearn(learn);
+      const afterCosmetics = getUnlockedCosmeticsSet();
+      for (const cid of afterCosmetics) {
+        if (!beforeCosmetics.has(cid)) {
+          this.newlyUnlockedCosmetic = cid;
+          break;
+        }
+      }
       if (passed) {
         this.mascot.setMood("cheer", 2400);
         this.mascot.say("pass");
@@ -711,7 +727,7 @@ export class CapitalsController {
     ) {
       const banner = document.createElement("div");
       banner.className =
-        "glass-panel mb-4 border-[var(--good)]/45 flex flex-wrap items-center justify-between gap-3";
+        "glass-panel mb-4 border-[rgba(22,82,27,0.45)] flex flex-wrap items-center justify-between gap-3";
       const info = document.createElement("div");
       const heading = document.createElement("div");
       heading.className = "text-[var(--good)] font-bold text-base";
@@ -729,6 +745,20 @@ export class CapitalsController {
       });
       banner.append(info, btnFinal);
       this.root.appendChild(banner);
+    }
+
+    if (this.newlyUnlockedCosmetic) {
+      this.root.appendChild(
+        renderCourseUnlockBanner(
+          this.newlyUnlockedCosmetic,
+          lang,
+          () => window.dispatchEvent(new Event("worldquiz:profile-updated")),
+          () =>
+            openProfileDialog(lang, () =>
+              window.dispatchEvent(new Event("worldquiz:profile-updated"))
+            )
+        )
+      );
     }
 
     const actions = document.createElement("div");

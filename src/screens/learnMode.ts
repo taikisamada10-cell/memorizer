@@ -988,7 +988,7 @@ export class LearnController {
       spotlight.appendChild(stage);
 
       const detailsBtn = document.createElement("div");
-      detailsBtn.className = `rounded-xl p-3 mb-3 transition-colors ${isHidden ? "bg-white/45 border border-dashed border-[var(--accent)]/40 cursor-pointer" : ""} ${!isHidden ? "revealed" : ""}`;
+      detailsBtn.className = `rounded-xl p-3 mb-3 transition-colors ${isHidden ? "bg-white/45 border border-dashed border-[rgba(115,32,12,0.4)] cursor-pointer" : ""} ${!isHidden ? "revealed" : ""}`;
       if (isHidden) {
         const hint = document.createElement("div");
         hint.className = "text-xs font-semibold text-[var(--accent)] mb-1.5";
@@ -1903,7 +1903,7 @@ export class LearnController {
   private appendMasteryBanner(lang: Lang, topic: LearnTopic): void {
     const banner = document.createElement("div");
     banner.className =
-      "glass-panel mb-4 border-[var(--good)]/45 flex flex-wrap items-center justify-between gap-3";
+      "glass-panel mb-4 border-[rgba(22,82,27,0.45)] flex flex-wrap items-center justify-between gap-3";
     const info = document.createElement("div");
     const heading = document.createElement("div");
     heading.className = "text-[var(--good)] font-bold text-base";

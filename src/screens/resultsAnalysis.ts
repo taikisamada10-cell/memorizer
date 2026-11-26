@@ -13,6 +13,7 @@ import {
   subRegionDisplayName,
   t,
 } from "../i18n";
+import { type CourseCosmeticId, renderCourseUnlockBanner } from "../cosmetics";
 import { MapView, WORLD } from "../mapEngine";
 import { clearHistoryStorage, getHistory } from "../storage";
 import type { Country, Lang, MapStyle, QuizContext, QuizRow, RegionId } from "../types";
@@ -28,6 +29,9 @@ export interface ResultsPayload {
   hasNextLesson?: boolean;
   regionQuizUnlocked?: boolean;
   courseMastered?: boolean;
+  unlockedCosmetic?: CourseCosmeticId | null;
+  onCosmeticEquipped?: () => void;
+  onOpenProfile?: () => void;
   onPracticeMissed: (codes: string[]) => void;
   onStudyRegion: (region: RegionId) => void;
   onPlayAgain: () => void;
@@ -189,7 +193,7 @@ export function renderResultsScreen(container: HTMLElement, payload: ResultsPayl
   if (payload.courseMastered && payload.onStartFinalQuiz) {
     const banner = document.createElement("div");
     banner.className =
-      "glass-panel mb-5 border-[var(--good)]/45 flex flex-wrap items-center justify-between gap-3";
+      "glass-panel mb-5 border-[rgba(22,82,27,0.45)] flex flex-wrap items-center justify-between gap-3";
     const info = document.createElement("div");
     const heading = document.createElement("div");
     heading.className = "text-[var(--good)] font-bold text-base";
@@ -205,6 +209,17 @@ export function renderResultsScreen(container: HTMLElement, payload: ResultsPayl
     btnFinal.addEventListener("click", payload.onStartFinalQuiz);
     banner.append(info, btnFinal);
     container.appendChild(banner);
+  }
+
+  if (payload.unlockedCosmetic) {
+    container.appendChild(
+      renderCourseUnlockBanner(
+        payload.unlockedCosmetic,
+        lang,
+        payload.onCosmeticEquipped,
+        payload.onOpenProfile
+      )
+    );
   }
 
   const regMap = new Map<RegionId, { ok: number; total: number }>();
@@ -287,7 +302,7 @@ export function renderResultsScreen(container: HTMLElement, payload: ResultsPayl
     const weakTxt = regList[0]
       ? `${regionDisplayName(regList[0].reg, lang)} (${regList[0].pct}%)`
       : "-";
-    const summary = `World Countries Quiz: ${correct}/${total} (${pct}%) in ${fmtTime(totalMs)}. Strongest: ${strongTxt} Needs work: ${weakTxt}`;
+    const summary = `Georize: ${correct}/${total} (${pct}%) in ${fmtTime(totalMs)}. Strongest: ${strongTxt} Needs work: ${weakTxt}`;
     try {
       await navigator.clipboard.writeText(summary);
       btnCopy.textContent = t("copiedSummary", lang);
@@ -332,9 +347,9 @@ export function renderResultsScreen(container: HTMLElement, payload: ResultsPayl
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `world-countries-quiz-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `georize-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
   actions.appendChild(btnCsv);
 

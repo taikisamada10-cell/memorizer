@@ -58,6 +58,7 @@ interface PlayerState {
   connected: boolean;
   lastWrongAt: number;
   typingUntil: number;
+  typingTimer: ReturnType<typeof setTimeout> | null;
   ws: WebSocket;
 }
 
@@ -383,10 +384,21 @@ function broadcastOpenRoomsToLobby(): void {
   }
 }
 
+function clearPlayerTyping(p: PlayerState): void {
+  p.typingUntil = 0;
+  if (p.typingTimer) {
+    clearTimeout(p.typingTimer);
+    p.typingTimer = null;
+  }
+}
+
 function clearRoomTimer(room: DuelRoom): void {
   if (room.timer) {
     clearTimeout(room.timer);
     room.timer = null;
+  }
+  for (const p of room.players.values()) {
+    clearPlayerTyping(p);
   }
 }
 
@@ -447,6 +459,9 @@ function finishRoundTimeout(room: DuelRoom): void {
   room.roundWinnerId = null;
   room.roundWinnerName = null;
   room.roundWinnerMs = null;
+  for (const p of room.players.values()) {
+    clearPlayerTyping(p);
+  }
   if (round) {
     room.roundHistory.push({
       round: room.roundIdx + 1,
@@ -486,10 +501,11 @@ function leaveCurrentRoom(ws: WebSocket, sess: ClientSession): void {
   if (!player) return;
 
   if (room.status === "lobby" || room.status === "finished") {
+    clearPlayerTyping(player);
     room.players.delete(sess.playerId);
   } else {
     player.connected = false;
-    player.typingUntil = 0;
+    clearPlayerTyping(player);
   }
 
   const remainingConnected = Array.from(room.players.values()).filter((p) => p.connected);
@@ -556,6 +572,7 @@ function createRoomForSession(
     connected: true,
     lastWrongAt: 0,
     typingUntil: 0,
+    typingTimer: null,
     ws,
   });
   rooms.set(code, room);
@@ -590,13 +607,16 @@ function joinRoomForSession(ws: WebSocket, sess: ClientSession, code: string): v
 
   if (room.status === "finished") {
     room.status = "lobby";
+    room.roundIdx = 0;
     room.roundHistory = [];
+    room.rounds = [];
     for (const p of room.players.values()) {
       p.score = 0;
       p.correctCount = 0;
       p.fastestMs = null;
       p.totalReactionMs = 0;
       p.ready = false;
+      clearPlayerTyping(p);
     }
   }
 
@@ -612,6 +632,7 @@ function joinRoomForSession(ws: WebSocket, sess: ClientSession, code: string): v
     connected: true,
     lastWrongAt: 0,
     typingUntil: 0,
+    typingTimer: null,
     ws,
   });
   sess.roomCode = room.code;
@@ -756,7 +777,7 @@ async function startServer(): Promise<void> {
         sess.name = clampStr(msg.name, 28, "Explorer");
       }
       if (msg.avatar !== undefined) {
-        sess.avatar = clampStr(msg.avatar, 16, "🌍");
+        sess.avatar = clampStr(msg.avatar, 64, "🌍");
       }
 
       switch (msg.type) {
@@ -870,6 +891,14 @@ async function startServer(): Promise<void> {
           const now = Date.now();
           const wasTyping = p.typingUntil > now;
           p.typingUntil = now + 1800;
+          if (p.typingTimer) clearTimeout(p.typingTimer);
+          p.typingTimer = setTimeout(() => {
+            p.typingTimer = null;
+            if (room.status === "playing" && p.connected && Date.now() >= p.typingUntil) {
+              p.typingUntil = 0;
+              broadcastRoomState(room);
+            }
+          }, 1850);
           if (!wasTyping) broadcastRoomState(room);
           break;
         }
@@ -886,6 +915,7 @@ async function startServer(): Promise<void> {
           room.roundHistory = [];
           room.rounds = [];
           for (const [id, p] of room.players.entries()) {
+            clearPlayerTyping(p);
             if (!p.connected) {
               room.players.delete(id);
               continue;
@@ -961,7 +991,7 @@ async function startServer(): Promise<void> {
   }
 
   server.listen(PORT, "0.0.0.0", () => {
-    console.log(`World Countries Quiz server listening on http://0.0.0.0:${PORT} (${Object.keys(COUNTRY_BY_CODE).length} countries loaded)`);
+    console.log(`Georize server listening on http://0.0.0.0:${PORT} (${Object.keys(COUNTRY_BY_CODE).length} countries loaded)`);
   });
 }
 

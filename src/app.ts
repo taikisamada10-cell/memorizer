@@ -24,8 +24,15 @@ import { openAuthDialog } from "./screens/authDialog";
 import { openProfileDialog } from "./screens/profileDialog";
 import { renderFlagImgOrEmoji, renderResultsScreen } from "./screens/resultsAnalysis";
 import { UsStatesController } from "./screens/usStatesMode";
+import { renderCharacterPortrait } from "./avatarCharacter";
+import {
+  type CourseCosmeticId,
+  getEffectiveCharacter,
+  getUnlockedCosmeticsSet,
+} from "./cosmetics";
 import {
   ALL_REGIONS,
+  getActiveProfileMeta,
   getAreaCodeLearn,
   getCapitalsLearn,
   getCurrencyLearn,
@@ -127,6 +134,7 @@ export class WorldQuizApp {
     ctx: QuizContext;
     prevAvgPct: number | null;
     prevGamesCount: number;
+    newlyUnlockedCosmetic?: CourseCosmeticId | null;
   } | null = null;
 
   private shellEl!: HTMLDivElement;
@@ -146,6 +154,9 @@ export class WorldQuizApp {
   private duelCtrl: DuelController;
 
   private accountUnsub: (() => void) | null = null;
+  private profileUpdateHandler = () => {
+    if (!this.destroyed && this.topbarEl) this.renderTopbar();
+  };
   private destroyed = false;
 
   constructor(mount: HTMLElement) {
@@ -290,6 +301,7 @@ export class WorldQuizApp {
     this.accountUnsub = subscribeAccountState(() => {
       if (!this.destroyed && this.topbarEl) this.renderTopbar();
     });
+    window.addEventListener("worldquiz:profile-updated", this.profileUpdateHandler);
 
     loadUsAtlas().then((ok) => {
       if (!ok || this.destroyed) return;
@@ -322,6 +334,7 @@ export class WorldQuizApp {
     this.mascot.destroy();
     this.accountUnsub?.();
     this.accountUnsub = null;
+    window.removeEventListener("worldquiz:profile-updated", this.profileUpdateHandler);
     teardownAccountSync();
     document.getElementById("auth-dialog")?.remove();
     document.getElementById("profile-dialog")?.remove();
@@ -455,8 +468,10 @@ export class WorldQuizApp {
   }
 
   private setLang(lang: Lang): void {
-    const activeInput = this.shellEl.querySelector<HTMLInputElement>("input.text-input");
-    if (activeInput) this.quizDraft = activeInput.value;
+    if (this.currentScreen === "quiz") {
+      const activeInput = this.shellEl.querySelector<HTMLInputElement>("input.text-input");
+      if (activeInput) this.quizDraft = activeInput.value;
+    }
     this.lang = lang;
     setStoredLang(lang);
     this.applyBodyLangClass();
@@ -790,11 +805,11 @@ export class WorldQuizApp {
     profBtn.className = "nav-ghost nav-profile-btn";
     profBtn.title = t("profileTitle", this.lang);
 
-    const userIcon = this.createSvgIcon(
-      ["M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2", "M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"],
-      "nav-profile-icon"
+    const charPortrait = renderCharacterPortrait(
+      getEffectiveCharacter(getActiveProfileMeta()),
+      { size: "xs" }
     );
-    profBtn.appendChild(userIcon);
+    profBtn.appendChild(charPortrait);
 
     if (acc.status === "signed_in") {
       const dot = document.createElement("span");
@@ -1210,7 +1225,7 @@ export class WorldQuizApp {
         const pWrap = document.createElement("div");
         const pct = Math.round((c.progress.done / Math.max(1, c.progress.total)) * 100);
         const pLbl = document.createElement("div");
-        pLbl.className = "text-xs text-[#665b4c] mb-1 tabular-nums";
+        pLbl.className = "text-xs text-[var(--muted)] mb-1 tabular-nums";
         pLbl.textContent = t("masteredProgress", this.lang, {
           done: c.progress.done,
           total: c.progress.total,
@@ -1390,11 +1405,11 @@ export class WorldQuizApp {
     regQuick.className = "flex gap-2 text-xs";
     const bAll = document.createElement("button");
     bAll.type = "button";
-    bAll.className = "underline cursor-pointer text-[#8a2f17] bg-transparent border-0 p-0";
+    bAll.className = "underline cursor-pointer text-[var(--accent)] bg-transparent border-0 p-0";
     bAll.textContent = t("optSelectAll", this.lang);
     const bNone = document.createElement("button");
     bNone.type = "button";
-    bNone.className = "underline cursor-pointer text-[#6f5f49] bg-transparent border-0 p-0";
+    bNone.className = "underline cursor-pointer text-[var(--muted)] bg-transparent border-0 p-0";
     bNone.textContent = t("optSelectNone", this.lang);
     regQuick.append(bAll, bNone);
     regHead.append(rH, regQuick);
@@ -1443,7 +1458,7 @@ export class WorldQuizApp {
     regPanel.appendChild(regRow);
 
     selectedLine = document.createElement("div");
-    selectedLine.className = "text-xs font-semibold text-[#6f5f49] tabular-nums";
+    selectedLine.className = "text-xs font-semibold text-[var(--muted)] tabular-nums";
     regPanel.appendChild(selectedLine);
     grid.appendChild(regPanel);
 
@@ -1529,7 +1544,7 @@ export class WorldQuizApp {
     const sticky = document.createElement("div");
     sticky.className = "sticky-start";
     statusLine = document.createElement("span");
-    statusLine.className = "text-xs font-semibold text-[#665b4c] tabular-nums";
+    statusLine.className = "text-xs font-semibold text-[var(--muted)] tabular-nums";
     startBtn = document.createElement("button");
     startBtn.type = "button";
     startBtn.className = "btn-primary";
@@ -1641,7 +1656,7 @@ export class WorldQuizApp {
     el.appendChild(track);
 
     const hiddenNote = document.createElement("div");
-    hiddenNote.className = "text-xs text-[#6f5f49] mb-4";
+    hiddenNote.className = "text-xs text-[var(--muted)] mb-4";
     hiddenNote.textContent = t("quizHiddenNote", this.lang, { n: this.quizRows.length });
     el.appendChild(hiddenNote);
 
@@ -1674,7 +1689,7 @@ export class WorldQuizApp {
       const missingInRun = this.quizOrder.filter((c) => !WORLD.shapes[c.code]);
       if (missingInRun.length > 0) {
         const det = document.createElement("details");
-        det.className = "text-xs text-[#6f5f49] mb-3";
+        det.className = "text-xs text-[var(--muted)] mb-3";
         const sum = document.createElement("summary");
         sum.className = "cursor-pointer";
         sum.textContent = `${t("microstatesNote", this.lang)} (${missingInRun.length})`;
@@ -1821,10 +1836,10 @@ export class WorldQuizApp {
     promptBar.className = "glass-panel mb-3 flex flex-wrap items-baseline gap-2 py-3";
     const fLbl = document.createElement("span");
     fLbl.id = "find-lbl";
-    fLbl.className = "text-sm text-[#6f5f49]";
+    fLbl.className = "text-sm text-[var(--muted)]";
     const fName = document.createElement("span");
     fName.id = "find-name";
-    fName.className = "text-2xl italic font-bold text-[#8a2f17]";
+    fName.className = "text-2xl italic font-bold text-[var(--accent)]";
     fName.style.fontFamily = "var(--font-disp)";
     promptBar.append(fLbl, fName);
     el.appendChild(promptBar);
@@ -2051,7 +2066,9 @@ export class WorldQuizApp {
     }
     saveHistory(hist);
 
+    let newlyUnlockedCosmetic: CourseCosmeticId | null = null;
     if (ctx.kind === "lesson" || ctx.kind === "region") {
+      const beforeCosmetics = getUnlockedCosmeticsSet();
       const isFlag = ctx.mode === "flag";
       const learn = isFlag ? getFlagLearnProgress() : getLearnProgress();
       const passed = pct >= (ctx.kind === "lesson" ? 80 : 85) && notReached === 0;
@@ -2065,6 +2082,14 @@ export class WorldQuizApp {
       };
       if (isFlag) saveFlagLearnProgress(learn);
       else saveLearnProgress(learn);
+
+      const afterCosmetics = getUnlockedCosmeticsSet();
+      for (const cid of afterCosmetics) {
+        if (!beforeCosmetics.has(cid)) {
+          newlyUnlockedCosmetic = cid;
+          break;
+        }
+      }
 
       if (passed) {
         this.mascot.setMood("cheer", 2600);
@@ -2087,6 +2112,7 @@ export class WorldQuizApp {
       ctx,
       prevAvgPct,
       prevGamesCount,
+      newlyUnlockedCosmetic,
     };
     this.quizCtx = null;
     this.show("results");
@@ -2136,6 +2162,9 @@ export class WorldQuizApp {
       hasNextLesson,
       regionQuizUnlocked,
       courseMastered,
+      unlockedCosmetic: p.newlyUnlockedCosmetic ?? null,
+      onCosmeticEquipped: () => this.renderTopbar(),
+      onOpenProfile: () => openProfileDialog(this.lang, () => this.handleExternalProfileChange()),
       onStartFinalQuiz: () => this.launchFinalQuizForTopic(p.ctx.mode),
       onPracticeMissed: (codes) => {
         const list = codes
