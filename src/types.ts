@@ -1,0 +1,248 @@
+export type Lang = "en" | "ja";
+export type MapStyle = "illustrated" | "satellite";
+export type ListMode = "193" | "195" | "197";
+export type RegionId =
+  | "Africa"
+  | "Asia"
+  | "Europe"
+  | "North America"
+  | "South America"
+  | "Caribbean"
+  | "Oceania";
+
+export interface Country {
+  code: string;
+  name: string;
+  alts: string[];
+  ja: string;
+  jaAlts: string[];
+  tipEn: string;
+  tipJa: string;
+  capEn: string;
+  capJa: string;
+  capAlts: string[];
+  region: RegionId;
+  subRegion: string;
+  emoji: string;
+  numId: number | null;
+  listTier: 193 | 195 | 197;
+  shapeFallback?: string;
+}
+
+export interface CountryFact {
+  code: string;
+  currencyEn: string;
+  currencyJa: string;
+  currencyCode: string;
+  currencySymbol: string;
+  currencyAlts: string[];
+  dialCode: string;
+  langsEn: string;
+  langsJa: string;
+  langAlts: string[];
+  tld: string;
+  driveSide: "L" | "R";
+}
+
+export interface Lesson {
+  id: string;
+  region: RegionId;
+  en: string;
+  ja: string;
+  codes: string[];
+}
+
+export interface SubRegion {
+  id: string;
+  region: RegionId;
+  en: string;
+  ja: string;
+  codes: string[];
+}
+
+export interface AreaCodeState {
+  id: string;
+  name: string;
+  ja: string;
+  region: string;
+  codes: string[];
+  alts?: string[];
+  jaAlts?: string[];
+  tipEn: string;
+  tipJa: string;
+  row: number;
+  col: number;
+  territory?: boolean;
+}
+
+export interface AreaCodeRegion {
+  id: string;
+  en: string;
+  ja: string;
+  states: string[];
+}
+
+export interface AreaCodeLesson {
+  id: string;
+  region: string;
+  titleEn: string;
+  titleJa: string;
+  states: string[];
+  codes: string[];
+}
+
+export interface UsStateItem {
+  id: string;
+  name: string;
+  ja: string;
+  capEn: string;
+  capJa: string;
+  capAlts: string[];
+  region: string;
+  tipEn: string;
+  tipJa: string;
+}
+
+export interface UsStateRegion {
+  id: string;
+  en: string;
+  ja: string;
+  states: string[];
+}
+
+export interface UsStateLesson {
+  id: string;
+  region: string;
+  titleEn: string;
+  titleJa: string;
+  states: string[];
+}
+
+export interface CourseBucketEntry {
+  best: number;
+  passed: boolean;
+  tries: number;
+}
+
+export interface CourseProgress {
+  lessons: Record<string, CourseBucketEntry>;
+  regions: Record<string, CourseBucketEntry>;
+}
+
+export interface LearnBucketEntry {
+  best: number;
+  tries: number;
+  ok: boolean;
+}
+
+export interface LearnProgress {
+  lessons: Record<string, LearnBucketEntry>;
+  regions: Record<string, LearnBucketEntry>;
+}
+
+export type PairStats = Record<string, [number, number]>;
+
+export interface StartPrefs {
+  game: "type" | "click";
+  regions: RegionId[];
+  count: number;
+  prioritizeMissed: boolean;
+}
+
+export interface HistoryGame {
+  t: number;
+  game: string;
+  total: number;
+  score: number;
+  pct: number;
+  answered: number;
+  ms: number;
+}
+
+export interface HistoryCountryStat {
+  a: number;
+  c: number;
+  ms: number;
+  n: number;
+}
+
+export interface HistoryData {
+  games: HistoryGame[];
+  countries: Record<string, HistoryCountryStat>;
+}
+
+export interface ProfileMeta {
+  id: string;
+  name: string;
+  avatar: string;
+  homeCode: string;
+  bio: string;
+  createdAt: number;
+  updatedAt?: number;
+}
+
+export interface DuelStats {
+  played: number;
+  wins: number;
+  roundsWon: number;
+  fastestMs: number | null;
+}
+
+export interface ProfileDataBundle {
+  lang?: Lang;
+  mapStyle?: MapStyle;
+  listMode?: ListMode;
+  startPrefs?: StartPrefs;
+  history?: HistoryData;
+  learn?: LearnProgress;
+  flagLearn?: LearnProgress;
+  capLearn?: CourseProgress;
+  capStats?: PairStats;
+  currLearn?: CourseProgress;
+  currStats?: PairStats;
+  dlLearn?: CourseProgress;
+  dlStats?: PairStats;
+  geoLearn?: CourseProgress;
+  geoStats?: PairStats;
+  usLearn?: CourseProgress;
+  usStats?: PairStats;
+  acLearn?: CourseProgress;
+  acStats?: PairStats;
+  duelStats?: DuelStats;
+}
+
+export interface ProfileSnapshot {
+  version?: number;
+  meta: ProfileMeta;
+  data: Required<ProfileDataBundle>;
+}
+
+export type AccountStatus = "loading" | "signed_out" | "signed_in";
+
+export interface AccountState {
+  status: AccountStatus;
+  uid: string | null;
+  username: string | null;
+  providerId: string | null;
+  syncing: boolean;
+  lastSyncedAt: number | null;
+  errorKey: string | null;
+}
+
+export interface QuizRow {
+  country: Country;
+  given: string;
+  givenCode: string | null;
+  ok: boolean;
+  attempted: boolean;
+  ms: number;
+}
+
+export interface QuizContext {
+  kind: "free" | "lesson" | "region";
+  id?: string;
+  region?: RegionId;
+  lessonCodes?: string[];
+  game: "type" | "click";
+  mode: "map" | "flag";
+}
