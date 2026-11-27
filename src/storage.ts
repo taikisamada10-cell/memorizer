@@ -7,6 +7,7 @@ import type {
   CharacterAvatarConfig,
   CourseProgress,
   DuelStats,
+  GdpFilter,
   HistoryData,
   Lang,
   LearnProgress,
@@ -110,15 +111,21 @@ export function getStartPrefs(): StartPrefs {
     game: "type",
     flagGame: "type",
     regions: [...ALL_REGIONS],
+    gdpFilter: "all",
     count: 25,
     prioritizeMissed: false,
   });
+  const gdpFilter: GdpFilter =
+    saved.gdpFilter === 1 || saved.gdpFilter === 2 || saved.gdpFilter === 3
+      ? saved.gdpFilter
+      : "all";
   return {
     game: saved.game === "click" || saved.game === "mc" ? saved.game : "type",
     flagGame: saved.flagGame === "mc" ? "mc" : "type",
     regions: Array.isArray(saved.regions)
       ? saved.regions.filter((r): r is RegionId => ALL_REGIONS.includes(r as RegionId))
       : [...ALL_REGIONS],
+    gdpFilter,
     count: typeof saved.count === "number" ? saved.count : 25,
     prioritizeMissed: Boolean(saved.prioritizeMissed),
   };
@@ -439,6 +446,7 @@ export function emptyDataBundle(
       game: "type",
       flagGame: "type",
       regions: [...ALL_REGIONS],
+      gdpFilter: "all",
       count: 25,
       prioritizeMissed: false,
     },
@@ -561,6 +569,8 @@ export function sanitizeDataBundle(raw: unknown): Required<ProfileDataBundle> {
       regions: Array.isArray(sp.regions)
         ? sp.regions.filter((reg): reg is RegionId => ALL_REGIONS.includes(reg as RegionId))
         : [...ALL_REGIONS],
+      gdpFilter:
+        sp.gdpFilter === 1 || sp.gdpFilter === 2 || sp.gdpFilter === 3 ? sp.gdpFilter : "all",
       count: typeof sp.count === "number" && Number.isFinite(sp.count) ? sp.count : 25,
       prioritizeMissed: Boolean(sp.prioritizeMissed),
     };

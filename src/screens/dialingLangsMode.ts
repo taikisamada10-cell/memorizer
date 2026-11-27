@@ -1,5 +1,13 @@
 import { COUNTRY_BY_CODE, getActiveCountries, getLessonsForRegion } from "../data/countries";
 import { COUNTRY_FACTS } from "../data/countryFacts";
+import {
+  formatGdpUsd,
+  getCountryGdpB,
+  getGdpLessonsForRegion,
+  getGlobalGdpTier,
+  getLessonPeersForId,
+  isGdpLessonId,
+} from "../data/countryGdp";
 import { countryDisplayName, norm, normJa, regionDisplayName, t } from "../i18n";
 import {
   type CourseCosmeticId,
@@ -15,7 +23,7 @@ import {
   saveDialLangLearn,
   saveDialLangStats,
 } from "../storage";
-import type { Country, CountryFact, Lang, Lesson, ListMode, RegionId } from "../types";
+import type { Country, CountryFact, GdpFilter, Lang, Lesson, ListMode, RegionId } from "../types";
 import { openProfileDialog } from "./profileDialog";
 import { renderFlagImgOrEmoji } from "./resultsAnalysis";
 
@@ -95,11 +103,13 @@ export class DialLangController {
   private quizHeaderRenderer: ((host: HTMLElement) => void) | null = null;
   private courseTopic: "dial" | "lang" = "dial";
   private region: RegionId = "Africa";
+  private courseGroupBy: "subregion" | "gdp" = "subregion";
   private studyLesson: Lesson | null = null;
   private coverAnswers = true;
   private revealedCodes = new Set<string>();
 
   private quickScope: RegionId | "all" = "all";
+  private quickGdpFilter: GdpFilter = "all";
   private quickTopic: DlTopic = "dial";
   private quickFmt: DlFormat = "mc";
   private quickCount = 25;
@@ -296,7 +306,35 @@ export class DialLangController {
     }
     this.root.appendChild(chips);
 
-    const lessons = getLessonsForRegion(this.region, mode);
+    const groupRow = document.createElement("div");
+    groupRow.className = "flex flex-wrap items-center gap-1.5 mb-3";
+    const groupLbl = document.createElement("span");
+    groupLbl.className = "text-xs font-semibold text-[var(--muted)] mr-1";
+    groupLbl.textContent = t("learnGroupBy", lang);
+    groupRow.appendChild(groupLbl);
+    (
+      [
+        ["subregion", t("learnGroupSubregions", lang)],
+        ["gdp", t("learnGroupGdp", lang)],
+      ] as ["subregion" | "gdp", string][]
+    ).forEach(([val, txt]) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = this.courseGroupBy === val ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.textContent = txt;
+      b.addEventListener("click", () => {
+        if (this.courseGroupBy !== val) {
+          this.courseGroupBy = val;
+          this.render();
+        }
+      });
+      groupRow.appendChild(b);
+    });
+    this.root.appendChild(groupRow);
+
+    const subLessons = getLessonsForRegion(this.region, mode);
+    const gdpLessons = getGdpLessonsForRegion(this.region, mode);
+    const lessons = this.courseGroupBy === "gdp" ? gdpLessons : subLessons;
     const grid = document.createElement("div");
     grid.className = "lesson-grid mb-5";
     lessons.forEach((l, i) => {
@@ -360,7 +398,9 @@ export class DialLangController {
     });
     this.root.appendChild(grid);
 
-    const allPassed = lessons.every((l) => prog.lessons[`${this.courseTopic}:${l.id}`]?.passed);
+    const allPassed =
+      subLessons.every((l) => prog.lessons[`${this.courseTopic}:${l.id}`]?.passed) ||
+      gdpLessons.every((l) => prog.lessons[`${this.courseTopic}:${l.id}`]?.passed);
     const regCountries = getActiveCountries(mode).filter((c) => c.region === this.region);
     const regKey = `${this.courseTopic}:${this.region}`;
     const regProg = prog.regions[regKey];
@@ -470,6 +510,12 @@ export class DialLangController {
       cName.className = "font-semibold";
       cName.textContent = countryDisplayName(c, lang);
       left.appendChild(cName);
+      if (isGdpLessonId(lesson.id)) {
+        const gdpTag = document.createElement("span");
+        gdpTag.className = "text-xs text-[var(--muted)] tabular-nums";
+        gdpTag.textContent = formatGdpUsd(getCountryGdpB(code), lang);
+        left.appendChild(gdpTag);
+      }
 
       const right = document.createElement("div");
       right.className = "cap-blur text-right flex flex-wrap items-center justify-end gap-2";
@@ -563,12 +609,63 @@ export class DialLangController {
       o.textContent = regionDisplayName(r, lang);
       sel.appendChild(o);
     }
+    const getFilteredPool = () =>
+      getActiveCountries(mode).filter(
+        (c) =>
+          Boolean(COUNTRY_FACTS[c.code]) &&
+          (this.quickScope === "all" ? true : c.region === this.quickScope) &&
+          (this.quickGdpFilter === "all" ||
+            getGlobalGdpTier(c.code, mode) === this.quickGdpFilter)
+      );
+
+    let countSummaryEl!: HTMLSpanElement;
+    let startBtn!: HTMLButtonElement;
+    const syncPoolState = () => {
+      const n = getFilteredPool().length;
+      if (countSummaryEl) countSummaryEl.textContent = t("countriesSelected", lang, { n });
+      if (startBtn) startBtn.disabled = n === 0;
+    };
+
     sel.value = this.quickScope;
     sel.addEventListener("change", () => {
       this.quickScope = sel.value as RegionId | "all";
+      syncPoolState();
     });
     scDiv.appendChild(sel);
     box.appendChild(scDiv);
+
+    const gdpDiv = document.createElement("div");
+    const gdpH = document.createElement("h2");
+    gdpH.className = "mb-2";
+    gdpH.textContent = t("optGdpFilter", lang);
+    gdpDiv.appendChild(gdpH);
+    const gdpRow = document.createElement("div");
+    gdpRow.className = "chip-row";
+    (
+      [
+        ["all", t("gdpAll", lang)],
+        [1, t("gdpTier1", lang)],
+        [2, t("gdpTier2", lang)],
+        [3, t("gdpTier3", lang)],
+      ] as [GdpFilter, string][]
+    ).forEach(([val, label]) => {
+      const l = document.createElement("label");
+      l.className = "choice-chip";
+      const inp = document.createElement("input");
+      inp.type = "radio";
+      inp.name = "dlGdpFilter";
+      inp.checked = this.quickGdpFilter === val;
+      inp.addEventListener("change", () => {
+        this.quickGdpFilter = val;
+        syncPoolState();
+      });
+      const sp = document.createElement("span");
+      sp.textContent = label;
+      l.append(inp, sp);
+      gdpRow.appendChild(l);
+    });
+    gdpDiv.appendChild(gdpRow);
+    box.appendChild(gdpDiv);
 
     const fmtDiv = document.createElement("div");
     const fmtH = document.createElement("h2");
@@ -626,16 +723,17 @@ export class DialLangController {
     cntDiv.appendChild(cntRow);
     box.appendChild(cntDiv);
 
-    const startBtn = document.createElement("button");
+    const footRow = document.createElement("div");
+    footRow.className = "flex flex-wrap items-center justify-between gap-3";
+    countSummaryEl = document.createElement("span");
+    countSummaryEl.className = "text-xs font-semibold text-[var(--muted)] tabular-nums";
+    startBtn = document.createElement("button");
     startBtn.type = "button";
     startBtn.className = "btn-primary";
     startBtn.textContent = t("btnStartQuiz", lang);
     startBtn.addEventListener("click", () => {
-      const pool = getActiveCountries(mode).filter(
-        (c) =>
-          Boolean(COUNTRY_FACTS[c.code]) &&
-          (this.quickScope === "all" ? true : c.region === this.quickScope)
-      );
+      const pool = getFilteredPool();
+      if (pool.length === 0) return;
       const count = this.quickCount === 0 ? pool.length : Math.min(this.quickCount, pool.length);
       const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, count);
       this.startRun(shuffled, this.quickTopic, this.quickFmt, {
@@ -644,8 +742,10 @@ export class DialLangController {
         fmt: this.quickFmt,
       });
     });
-    box.appendChild(startBtn);
+    footRow.append(startBtn, countSummaryEl);
+    box.appendChild(footRow);
     this.root.appendChild(box);
+    syncPoolState();
   }
 
   private buildMcChoices(f: CountryFact, topic: "dial" | "lang", lang: Lang): string[] {
@@ -948,8 +1048,13 @@ export class DialLangController {
     actions.className = "flex flex-wrap gap-2 mb-5";
 
     if (this.runCtx?.kind === "lesson" && this.runCtx.region) {
-      const lessons = getLessonsForRegion(this.runCtx.region, this.getListMode());
       const rawId = (this.runCtx.id || "").replace(/^(dial|lang):/, "");
+      const lessons = getLessonPeersForId(
+        this.runCtx.region,
+        this.getListMode(),
+        rawId,
+        getLessonsForRegion
+      );
       const curIdx = lessons.findIndex((l) => l.id === rawId);
       if (curIdx !== -1 && curIdx + 1 < lessons.length) {
         const nextL = lessons[curIdx + 1];

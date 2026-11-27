@@ -14,6 +14,13 @@ import {
   getLessonsForRegion,
 } from "../data/countries";
 import { COUNTRY_FACTS } from "../data/countryFacts";
+import {
+  findAnyLessonById,
+  formatGdpUsd,
+  getCountryGdpB,
+  getGdpLessonsForRegion,
+  isGdpLessonId,
+} from "../data/countryGdp";
 import { US_STATE_BY_ID, US_STATE_REGIONS, getUsLessonsForRegion } from "../data/usStates";
 import {
   countryDisplayName,
@@ -102,6 +109,7 @@ export class LearnController {
 
   private topic: LearnTopic = "map";
   private currentRegion: RegionId = "Africa";
+  private lessonGroupBy: "subregion" | "gdp" = "subregion";
   private activeLesson: Lesson | null = null;
   private selectedCode: string | null = null;
   private showSelectedDetails = false;
@@ -177,24 +185,21 @@ export class LearnController {
   openLessonById(lessonId: string, modeOverride?: LearnTopic): void {
     if (modeOverride) this.topic = modeOverride;
     const mode = this.cb.getListMode();
-    for (const reg of ALL_REGIONS) {
-      const found = getLessonsForRegion(reg, mode).find((l) => l.id === lessonId);
-      if (found) {
-        this.currentRegion = reg;
-        this.activeLesson = found;
-        this.activeAcLesson = null;
-        this.selectedCode = found.codes[0] || null;
-        this.showSelectedDetails = false;
-        if (this.selectedCode) {
-          (this.topic === "flag" ? this.flagStudied : this.studied).add(this.selectedCode);
-        }
-        this.revealedFlagNames.clear();
-        this.revealedCodes.clear();
-        this.cb.mascot.say("lessonOpen");
-        this.render();
-        return;
-      }
+    const hit = findAnyLessonById(lessonId, mode, getLessonsForRegion, ALL_REGIONS);
+    if (!hit) return;
+    this.lessonGroupBy = hit.isGdp ? "gdp" : "subregion";
+    this.currentRegion = hit.region;
+    this.activeLesson = hit.lesson;
+    this.activeAcLesson = null;
+    this.selectedCode = hit.lesson.codes[0] || null;
+    this.showSelectedDetails = false;
+    if (this.selectedCode) {
+      (this.topic === "flag" ? this.flagStudied : this.studied).add(this.selectedCode);
     }
+    this.revealedFlagNames.clear();
+    this.revealedCodes.clear();
+    this.cb.mascot.say("lessonOpen");
+    this.render();
   }
 
   destroyMap(): void {
@@ -230,6 +235,34 @@ export class LearnController {
       bar.appendChild(b);
     }
     this.root.appendChild(bar);
+  }
+
+  private buildGroupByRow(lang: Lang): HTMLDivElement {
+    const wrap = document.createElement("div");
+    wrap.className = "flex flex-wrap items-center gap-1.5";
+    const lbl = document.createElement("span");
+    lbl.className = "text-xs font-semibold text-[var(--muted)] mr-1";
+    lbl.textContent = t("learnGroupBy", lang);
+    wrap.appendChild(lbl);
+    (
+      [
+        ["subregion", t("learnGroupSubregions", lang)],
+        ["gdp", t("learnGroupGdp", lang)],
+      ] as ["subregion" | "gdp", string][]
+    ).forEach(([val, txt]) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = this.lessonGroupBy === val ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.textContent = txt;
+      b.addEventListener("click", () => {
+        if (this.lessonGroupBy !== val) {
+          this.lessonGroupBy = val;
+          this.render();
+        }
+      });
+      wrap.appendChild(b);
+    });
+    return wrap;
   }
 
   private buildDisclosurePanel(
@@ -386,7 +419,9 @@ export class LearnController {
       (c) => c.region === this.currentRegion
     );
     const regCountries = regCountriesList.map((c) => c.code);
-    const lessons = getLessonsForRegion(this.currentRegion, listMode);
+    const subLessons = getLessonsForRegion(this.currentRegion, listMode);
+    const gdpLessons = getGdpLessonsForRegion(this.currentRegion, listMode);
+    const lessons = this.lessonGroupBy === "gdp" ? gdpLessons : subLessons;
 
     if (isFlag) {
       this.root.appendChild(
@@ -447,9 +482,22 @@ export class LearnController {
       this.mapView.showRegion(regCountries, REGION_BOXES[this.currentRegion], "learn");
     }
 
+    const lhRow = document.createElement("div");
+    lhRow.className = "flex flex-wrap items-center justify-between gap-2 mb-2";
     const lh = document.createElement("h2");
+    lh.className = "m-0";
     lh.textContent = t("learnLessons", lang);
-    this.root.appendChild(lh);
+    lhRow.append(lh, this.buildGroupByRow(lang));
+    this.root.appendChild(lhRow);
+
+    if (this.lessonGroupBy === "gdp") {
+      const hint = document.createElement("p");
+      hint.className = "text-xs text-[var(--muted)] mt-0 mb-3";
+      hint.textContent = t("learnGdpHint", lang, {
+        region: regionDisplayName(this.currentRegion, lang),
+      });
+      this.root.appendChild(hint);
+    }
 
     const grid = document.createElement("div");
     grid.className = "lesson-grid mb-5";
@@ -505,7 +553,9 @@ export class LearnController {
     });
     this.root.appendChild(grid);
 
-    const allLessonsMastered = lessons.every((l) => prog.lessons[l.id]?.ok);
+    const allLessonsMastered =
+      subLessons.every((l) => prog.lessons[l.id]?.ok) ||
+      gdpLessons.every((l) => prog.lessons[l.id]?.ok);
     const regProg = prog.regions[this.currentRegion];
     const rqCard = document.createElement("div");
     rqCard.className = "glass-panel mb-4";
@@ -653,10 +703,25 @@ export class LearnController {
     }
     this.root.appendChild(chips);
 
-    const lessons = getLessonsForRegion(this.currentRegion, listMode);
+    const subLessons = getLessonsForRegion(this.currentRegion, listMode);
+    const gdpLessons = getGdpLessonsForRegion(this.currentRegion, listMode);
+    const lessons = this.lessonGroupBy === "gdp" ? gdpLessons : subLessons;
+    const lhRow = document.createElement("div");
+    lhRow.className = "flex flex-wrap items-center justify-between gap-2 mb-2";
     const lh = document.createElement("h2");
+    lh.className = "m-0";
     lh.textContent = t("learnLessons", lang);
-    this.root.appendChild(lh);
+    lhRow.append(lh, this.buildGroupByRow(lang));
+    this.root.appendChild(lhRow);
+
+    if (this.lessonGroupBy === "gdp") {
+      const hint = document.createElement("p");
+      hint.className = "text-xs text-[var(--muted)] mt-0 mb-3";
+      hint.textContent = t("learnGdpHint", lang, {
+        region: regionDisplayName(this.currentRegion, lang),
+      });
+      this.root.appendChild(hint);
+    }
 
     const grid = document.createElement("div");
     grid.className = "lesson-grid mb-5";
@@ -711,7 +776,9 @@ export class LearnController {
     });
     this.root.appendChild(grid);
 
-    const allPassed = lessons.every((l) => prog.lessons[lessonKey(l.id)]?.passed);
+    const allPassed =
+      subLessons.every((l) => prog.lessons[lessonKey(l.id)]?.passed) ||
+      gdpLessons.every((l) => prog.lessons[lessonKey(l.id)]?.passed);
     const regCountries = getActiveCountries(listMode).filter((c) => c.region === this.currentRegion);
     const regProg = prog.regions[regionKey(this.currentRegion)];
     const rqCard = document.createElement("div");
@@ -1031,7 +1098,11 @@ export class LearnController {
       primary.textContent = countryDisplayName(c, lang);
       const secondary = document.createElement("div");
       secondary.className = `text-xs text-[var(--muted)] ${isHidden ? "flag-name-blur" : ""}`;
-      secondary.textContent = lang === "ja" ? c.name : c.ja;
+      secondary.textContent = isGdpLessonId(lesson.id)
+        ? `${lang === "ja" ? c.name : c.ja} · ${t("atlasFactGdp", lang)}: ${formatGdpUsd(getCountryGdpB(c.code), lang)}`
+        : lang === "ja"
+          ? c.name
+          : c.ja;
       const tip = document.createElement("p");
       tip.className = `text-sm mb-0 mt-2 ${isHidden ? "flag-name-blur" : ""}`;
       tip.textContent = countryTip(c, lang);
@@ -1230,6 +1301,7 @@ export class LearnController {
         detBox.appendChild(tip);
         const parts = [
           `${t("atlasFactCapital", lang)}: ${lang === "ja" ? c.capJa : c.capEn}`,
+          `${t("atlasFactGdp", lang)}: ${formatGdpUsd(getCountryGdpB(c.code), lang)}`,
         ];
         if (f) {
           parts.push(
@@ -1437,6 +1509,12 @@ export class LearnController {
       cName.className = "font-semibold";
       cName.textContent = countryDisplayName(c, lang);
       left.appendChild(cName);
+      if (isGdpLessonId(lesson.id)) {
+        const gdpTag = document.createElement("span");
+        gdpTag.className = "text-xs text-[var(--muted)] tabular-nums";
+        gdpTag.textContent = formatGdpUsd(getCountryGdpB(code), lang);
+        left.appendChild(gdpTag);
+      }
 
       const right = document.createElement("div");
       right.className =

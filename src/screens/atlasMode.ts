@@ -6,6 +6,13 @@ import {
 } from "../data/countries";
 import { COUNTRY_FACTS } from "../data/countryFacts";
 import {
+  formatGdpUsd,
+  gdpTierLabel,
+  getCountryGdpB,
+  getGlobalGdpRank,
+  getGlobalGdpTier,
+} from "../data/countryGdp";
+import {
   capitalDisplayName,
   countryDisplayName,
   countryTip,
@@ -402,6 +409,14 @@ export class AtlasController {
             : t("atlasDriveRight", lang)
           : "—",
         sub: lessonObj ? (lang === "ja" ? lessonObj.ja : lessonObj.en) : undefined,
+      },
+      {
+        label: t("atlasFactGdp", lang),
+        value: formatGdpUsd(getCountryGdpB(c.code), lang),
+        sub: t("atlasGdpRankSub", lang, {
+          rank: getGlobalGdpRank(c.code, "197"),
+          tier: gdpTierLabel(getGlobalGdpTier(c.code, "197"), lang),
+        }),
       },
       {
         label: t("atlasFactTip", lang),

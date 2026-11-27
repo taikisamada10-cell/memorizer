@@ -1,5 +1,6 @@
 import { COUNTRY_BY_CODE, SUBS, getActiveCountries, getLessonsForRegion } from "../data/countries";
 import { COUNTRY_FACTS } from "../data/countryFacts";
+import { getGlobalGdpTier, getLessonPeersForId } from "../data/countryGdp";
 import {
   countryDisplayName,
   isCorrect,
@@ -21,7 +22,7 @@ import {
   saveGeoFactsLearn,
   saveGeoFactsStats,
 } from "../storage";
-import type { Country, CountryFact, Lang, Lesson, ListMode, RegionId } from "../types";
+import type { Country, CountryFact, GdpFilter, Lang, Lesson, ListMode, RegionId } from "../types";
 import { openProfileDialog } from "./profileDialog";
 import { renderFlagImgOrEmoji } from "./resultsAnalysis";
 
@@ -75,6 +76,7 @@ export class GeoFactsController {
   private quizHeaderRenderer: ((host: HTMLElement, track: GeoTrack) => void) | null = null;
   private quickTrack: GeoTrack = "tld";
   private quickScope: RegionId | "all" = "all";
+  private quickGdpFilter: GdpFilter = "all";
   private quickTldDir: TldDir = "c2tld";
   private quickFmt: GeoFmt = "mc";
   private quickCount = 25;
@@ -245,12 +247,63 @@ export class GeoFactsController {
       o.textContent = regionDisplayName(r, lang);
       sel.appendChild(o);
     }
+    const getFilteredPool = () =>
+      getActiveCountries(mode).filter(
+        (c) =>
+          Boolean(COUNTRY_FACTS[c.code]) &&
+          (this.quickScope === "all" ? true : c.region === this.quickScope) &&
+          (this.quickGdpFilter === "all" ||
+            getGlobalGdpTier(c.code, mode) === this.quickGdpFilter)
+      );
+
+    let countSummaryEl!: HTMLSpanElement;
+    let startBtn!: HTMLButtonElement;
+    const syncPoolState = () => {
+      const n = getFilteredPool().length;
+      if (countSummaryEl) countSummaryEl.textContent = t("countriesSelected", lang, { n });
+      if (startBtn) startBtn.disabled = n === 0;
+    };
+
     sel.value = this.quickScope;
     sel.addEventListener("change", () => {
       this.quickScope = sel.value as RegionId | "all";
+      syncPoolState();
     });
     scDiv.appendChild(sel);
     box.appendChild(scDiv);
+
+    const gdpDiv = document.createElement("div");
+    const gdpH = document.createElement("h2");
+    gdpH.className = "mb-2";
+    gdpH.textContent = t("optGdpFilter", lang);
+    gdpDiv.appendChild(gdpH);
+    const gdpRow = document.createElement("div");
+    gdpRow.className = "chip-row";
+    (
+      [
+        ["all", t("gdpAll", lang)],
+        [1, t("gdpTier1", lang)],
+        [2, t("gdpTier2", lang)],
+        [3, t("gdpTier3", lang)],
+      ] as [GdpFilter, string][]
+    ).forEach(([val, label]) => {
+      const l = document.createElement("label");
+      l.className = "choice-chip";
+      const inp = document.createElement("input");
+      inp.type = "radio";
+      inp.name = "geoGdpFilter";
+      inp.checked = this.quickGdpFilter === val;
+      inp.addEventListener("change", () => {
+        this.quickGdpFilter = val;
+        syncPoolState();
+      });
+      const sp = document.createElement("span");
+      sp.textContent = label;
+      l.append(inp, sp);
+      gdpRow.appendChild(l);
+    });
+    gdpDiv.appendChild(gdpRow);
+    box.appendChild(gdpDiv);
 
     if (track === "tld") {
       const dirDiv = document.createElement("div");
@@ -341,24 +394,27 @@ export class GeoFactsController {
     cntDiv.appendChild(cntRow);
     box.appendChild(cntDiv);
 
-    const startBtn = document.createElement("button");
+    const footRow = document.createElement("div");
+    footRow.className = "flex flex-wrap items-center justify-between gap-3";
+    countSummaryEl = document.createElement("span");
+    countSummaryEl.className = "text-xs font-semibold text-[var(--muted)] tabular-nums";
+    startBtn = document.createElement("button");
     startBtn.type = "button";
     startBtn.className = "btn-primary";
     startBtn.textContent = t("btnStartQuiz", lang);
     startBtn.addEventListener("click", () => {
-      const pool = getActiveCountries(mode).filter(
-        (c) =>
-          Boolean(COUNTRY_FACTS[c.code]) &&
-          (this.quickScope === "all" ? true : c.region === this.quickScope)
-      );
+      const pool = getFilteredPool();
+      if (pool.length === 0) return;
       const count = this.quickCount === 0 ? pool.length : Math.min(this.quickCount, pool.length);
       const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, count);
       const dir: TldDir = track === "tld" ? this.quickTldDir : "c2tld";
       const fmt: GeoFmt = track === "tld" ? this.quickFmt : "mc";
       this.startRun(shuffled, track, dir, fmt, { kind: "quick", track, dir, fmt });
     });
-    box.appendChild(startBtn);
+    footRow.append(startBtn, countSummaryEl);
+    box.appendChild(footRow);
     this.root.appendChild(box);
+    syncPoolState();
   }
 
   private buildChoices(
@@ -800,10 +856,13 @@ export class GeoFactsController {
     actions.className = "flex flex-wrap gap-2 mb-5";
 
     if (this.runCtx?.kind === "lesson" && this.runCtx.region && this.runCtx.id) {
-      const rawId = this.runCtx.id.includes(":")
-        ? this.runCtx.id.split(":")[1]
-        : this.runCtx.id;
-      const lessons = getLessonsForRegion(this.runCtx.region, this.getListMode());
+      const rawId = this.runCtx.id.replace(/^(tld|drive|sub):/, "");
+      const lessons = getLessonPeersForId(
+        this.runCtx.region,
+        this.getListMode(),
+        rawId,
+        getLessonsForRegion
+      );
       const curIdx = lessons.findIndex((l) => l.id === rawId);
       if (curIdx !== -1 && curIdx + 1 < lessons.length) {
         const nextL = lessons[curIdx + 1];

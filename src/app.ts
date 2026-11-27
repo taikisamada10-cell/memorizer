@@ -8,6 +8,7 @@ import {
   getActiveCountries,
   getLessonsForRegion,
 } from "./data/countries";
+import { getGdpLessonsForRegion, getGlobalGdpTier, getLessonPeersForId } from "./data/countryGdp";
 import { US_STATE_LESSONS } from "./data/usStates";
 import { applyLangToDom, countryDisplayName, guessCode, isCorrect, regionDisplayName, t } from "./i18n";
 import { MapView, WORLD, loadWorldAtlas } from "./mapEngine";
@@ -54,7 +55,7 @@ import {
   setStoredListMode,
   setStoredMapStyle,
 } from "./storage";
-import type { Country, Lang, ListMode, MapStyle, QuizContext, QuizRow, StartPrefs } from "./types";
+import type { Country, GdpFilter, Lang, ListMode, MapStyle, QuizContext, QuizRow, StartPrefs } from "./types";
 import { loadUsAtlas } from "./usMapEngine";
 
 type ScreenId =
@@ -1325,8 +1326,11 @@ export class WorldQuizApp {
     let startBtn!: HTMLButtonElement;
 
     const getPool = (): Country[] => {
-      const active = getActiveCountries(this.listMode).filter((c) =>
-        this.startPrefs.regions.includes(c.region)
+      const gdpF = this.startPrefs.gdpFilter ?? "all";
+      const active = getActiveCountries(this.listMode).filter(
+        (c) =>
+          this.startPrefs.regions.includes(c.region) &&
+          (gdpF === "all" || getGlobalGdpTier(c.code, this.listMode) === gdpF)
       );
       if (isMap && this.startPrefs.game === "click" && WORLD.loaded) {
         return active.filter((c) => Boolean(WORLD.shapes[c.code]));
@@ -1549,6 +1553,41 @@ export class WorldQuizApp {
     });
     cntWrap.appendChild(cntRow);
     listPanel.appendChild(cntWrap);
+
+    const gdpWrap = document.createElement("div");
+    const gdpH = document.createElement("h2");
+    gdpH.textContent = t("optGdpFilter", this.lang);
+    gdpWrap.appendChild(gdpH);
+    const gdpRow = document.createElement("div");
+    gdpRow.className = "chip-row";
+    const curGdp = this.startPrefs.gdpFilter ?? "all";
+    (
+      [
+        ["all", t("gdpAll", this.lang)],
+        [1, t("gdpTier1", this.lang)],
+        [2, t("gdpTier2", this.lang)],
+        [3, t("gdpTier3", this.lang)],
+      ] as [GdpFilter, string][]
+    ).forEach(([val, lblTxt]) => {
+      const lbl = document.createElement("label");
+      lbl.className = "choice-chip";
+      const inp = document.createElement("input");
+      inp.type = "radio";
+      inp.name = "startGdpFilter";
+      inp.checked = curGdp === val;
+      inp.addEventListener("change", () => {
+        this.startPrefs.gdpFilter = val;
+        saveStartPrefs(this.startPrefs);
+        updateCountSummary();
+      });
+      const sp = document.createElement("span");
+      sp.textContent = lblTxt;
+      lbl.append(inp, sp);
+      gdpRow.appendChild(lbl);
+    });
+    gdpWrap.appendChild(gdpRow);
+    listPanel.appendChild(gdpWrap);
+
     grid.appendChild(listPanel);
     el.appendChild(grid);
 
@@ -2215,14 +2254,23 @@ export class WorldQuizApp {
     let courseMastered = false;
 
     if (p.ctx.kind === "lesson" && p.ctx.region) {
-      const lessons = getLessonsForRegion(p.ctx.region, this.listMode);
+      const lessons = getLessonPeersForId(
+        p.ctx.region,
+        this.listMode,
+        p.ctx.id,
+        getLessonsForRegion
+      );
       const idx = lessons.findIndex((l) => l.id === p.ctx.id);
       if (idx !== -1 && idx + 1 < lessons.length) {
         hasNextLesson = true;
         nextLessonId = lessons[idx + 1].id;
       }
       const prog = p.ctx.mode === "flag" ? getFlagLearnProgress() : getLearnProgress();
-      regionQuizUnlocked = lessons.every((l) => prog.lessons[l.id]?.ok);
+      const subLessons = getLessonsForRegion(p.ctx.region, this.listMode);
+      const gdpLessons = getGdpLessonsForRegion(p.ctx.region, this.listMode);
+      regionQuizUnlocked =
+        subLessons.every((l) => prog.lessons[l.id]?.ok) ||
+        gdpLessons.every((l) => prog.lessons[l.id]?.ok);
     }
 
     if (p.ctx.kind === "region") {

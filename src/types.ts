@@ -142,10 +142,14 @@ export interface LearnProgress {
 
 export type PairStats = Record<string, [number, number]>;
 
+export type GdpTier = 1 | 2 | 3;
+export type GdpFilter = "all" | GdpTier;
+
 export interface StartPrefs {
   game: "type" | "click" | "mc";
   flagGame?: "type" | "mc";
   regions: RegionId[];
+  gdpFilter?: GdpFilter;
   count: number;
   prioritizeMissed: boolean;
 }
