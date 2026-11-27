@@ -108,12 +108,14 @@ export function setStoredListMode(mode: ListMode): void {
 export function getStartPrefs(): StartPrefs {
   const saved = lsJson<Partial<StartPrefs>>("countryQuizStartV1", {
     game: "type",
+    flagGame: "type",
     regions: [...ALL_REGIONS],
     count: 25,
     prioritizeMissed: false,
   });
   return {
-    game: saved.game === "click" ? "click" : "type",
+    game: saved.game === "click" || saved.game === "mc" ? saved.game : "type",
+    flagGame: saved.flagGame === "mc" ? "mc" : "type",
     regions: Array.isArray(saved.regions)
       ? saved.regions.filter((r): r is RegionId => ALL_REGIONS.includes(r as RegionId))
       : [...ALL_REGIONS],
@@ -435,6 +437,7 @@ export function emptyDataBundle(
     listMode,
     startPrefs: {
       game: "type",
+      flagGame: "type",
       regions: [...ALL_REGIONS],
       count: 25,
       prioritizeMissed: false,
@@ -553,7 +556,8 @@ export function sanitizeDataBundle(raw: unknown): Required<ProfileDataBundle> {
   const sp = r.startPrefs as Partial<StartPrefs> | undefined;
   if (sp && typeof sp === "object") {
     def.startPrefs = {
-      game: sp.game === "click" ? "click" : "type",
+      game: sp.game === "click" || sp.game === "mc" ? sp.game : "type",
+      flagGame: sp.flagGame === "mc" ? "mc" : "type",
       regions: Array.isArray(sp.regions)
         ? sp.regions.filter((reg): reg is RegionId => ALL_REGIONS.includes(reg as RegionId))
         : [...ALL_REGIONS],

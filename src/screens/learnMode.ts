@@ -88,7 +88,7 @@ export interface LearnCallbacks {
     id: string;
     region: RegionId;
     codes: string[];
-    game: "type" | "click";
+    game: "type" | "click" | "mc";
     mode: "map" | "flag";
   }) => void;
   onStartTopicTest: (req: TopicTestRequest) => void;
@@ -109,7 +109,8 @@ export class LearnController {
   private flagStudied = new Set<string>();
   private coverFlagNames = true;
   private revealedFlagNames = new Set<string>();
-  private testFormat: "type" | "click" = "type";
+  private testFormat: "type" | "click" | "mc" = "type";
+  private flagTestFormat: "type" | "mc" = "type";
   private mapView: MapView | null = null;
 
   private coverDetails = true;
@@ -523,18 +524,47 @@ export class LearnController {
           region: regionDisplayName(this.currentRegion, lang),
         });
     rqCard.appendChild(rqDesc);
+    if (allLessonsMastered) {
+      const rqFmtRow = document.createElement("div");
+      rqFmtRow.className = "chip-row mb-3";
+      const opts = isFlag ? (["type", "mc"] as const) : (["type", "mc", "click"] as const);
+      opts.forEach((fmt) => {
+        const lbl = document.createElement("label");
+        lbl.className = "choice-chip";
+        const inp = document.createElement("input");
+        inp.type = "radio";
+        inp.name = isFlag ? "learnFlagRegFmt" : "learnMapRegFmt";
+        inp.checked = (isFlag ? this.flagTestFormat : this.testFormat) === fmt;
+        inp.disabled = fmt === "click" && !WORLD.loaded;
+        inp.addEventListener("change", () => {
+          if (isFlag) this.flagTestFormat = fmt as "type" | "mc";
+          else this.testFormat = fmt;
+        });
+        const sp = document.createElement("span");
+        sp.textContent =
+          fmt === "type" ? t("optType", lang) : fmt === "mc" ? t("optMc", lang) : t("optClick", lang);
+        lbl.append(inp, sp);
+        rqFmtRow.appendChild(lbl);
+      });
+      rqCard.appendChild(rqFmtRow);
+    }
     const rqBtn = document.createElement("button");
     rqBtn.type = "button";
     rqBtn.className = "btn-primary";
     rqBtn.disabled = !allLessonsMastered;
     rqBtn.textContent = t("learnStartRegionQuiz", lang);
     rqBtn.addEventListener("click", () => {
+      const selectedGame = isFlag
+        ? this.flagTestFormat
+        : !WORLD.loaded && this.testFormat === "click"
+          ? "type"
+          : this.testFormat;
       this.cb.onStartTest({
         kind: "region",
         id: this.currentRegion,
         region: this.currentRegion,
         codes: regCountries,
-        game: "type",
+        game: selectedGame,
         mode: isFlag ? "flag" : "map",
       });
     });
@@ -1078,6 +1108,26 @@ export class LearnController {
     th.className = "mb-3";
     th.textContent = t("learnTestHeading", lang);
     testBox.appendChild(th);
+
+    const flagFmtRow = document.createElement("div");
+    flagFmtRow.className = "chip-row mb-3";
+    (["type", "mc"] as const).forEach((fmt) => {
+      const lbl = document.createElement("label");
+      lbl.className = "choice-chip";
+      const inp = document.createElement("input");
+      inp.type = "radio";
+      inp.name = "learnFlagTestFmt";
+      inp.checked = this.flagTestFormat === fmt;
+      inp.addEventListener("change", () => {
+        this.flagTestFormat = fmt;
+      });
+      const sp = document.createElement("span");
+      sp.textContent = fmt === "type" ? t("optType", lang) : t("optMc", lang);
+      lbl.append(inp, sp);
+      flagFmtRow.appendChild(lbl);
+    });
+    testBox.appendChild(flagFmtRow);
+
     const goBtn = document.createElement("button");
     goBtn.type = "button";
     goBtn.className = "btn-primary";
@@ -1088,7 +1138,7 @@ export class LearnController {
         id: lesson.id,
         region: lesson.region,
         codes: lesson.codes,
-        game: "type",
+        game: this.flagTestFormat,
         mode: "flag",
       });
     });
@@ -1273,7 +1323,7 @@ export class LearnController {
 
     const fmtRow = document.createElement("div");
     fmtRow.className = "chip-row mb-3";
-    (["type", "click"] as const).forEach((fmt) => {
+    (["type", "mc", "click"] as const).forEach((fmt) => {
       const lbl = document.createElement("label");
       lbl.className = "choice-chip";
       const inp = document.createElement("input");
@@ -1285,7 +1335,8 @@ export class LearnController {
         this.testFormat = fmt;
       });
       const sp = document.createElement("span");
-      sp.textContent = fmt === "type" ? t("optType", lang) : t("optClick", lang);
+      sp.textContent =
+        fmt === "type" ? t("optType", lang) : fmt === "mc" ? t("optMc", lang) : t("optClick", lang);
       lbl.append(inp, sp);
       fmtRow.appendChild(lbl);
     });
@@ -1296,12 +1347,14 @@ export class LearnController {
     goBtn.className = "btn-primary";
     goBtn.textContent = t("btnTakeMiniTest", lang);
     goBtn.addEventListener("click", () => {
+      const selectedGame =
+        !WORLD.loaded && this.testFormat === "click" ? "type" : this.testFormat;
       this.cb.onStartTest({
         kind: "lesson",
         id: lesson.id,
         region: lesson.region,
         codes: lesson.codes,
-        game: WORLD.loaded ? this.testFormat : "type",
+        game: selectedGame,
         mode: "map",
       });
     });

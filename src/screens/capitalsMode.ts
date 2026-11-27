@@ -26,10 +26,13 @@ import { openProfileDialog } from "./profileDialog";
 import { renderFlagImgOrEmoji } from "./resultsAnalysis";
 
 type CapDirection = "c2c" | "cap2c" | "mixed";
+type CapFormat = "mc" | "type" | "mixed";
 
 interface CapQuestion {
   country: Country;
   dir: "c2c" | "cap2c";
+  fmt: "mc" | "type";
+  choices?: string[];
 }
 
 interface CapAnswer {
@@ -44,6 +47,7 @@ interface CapRunCtx {
   id?: string;
   region?: RegionId;
   dir: CapDirection;
+  fmt: CapFormat;
 }
 
 export class CapitalsController {
@@ -61,6 +65,7 @@ export class CapitalsController {
 
   private quickScope: RegionId | "all" = "all";
   private quickDir: CapDirection = "c2c";
+  private quickFmt: CapFormat = "mc";
   private quickCount = 25;
 
   private runCtx: CapRunCtx | null = null;
@@ -110,7 +115,8 @@ export class CapitalsController {
     this.startRun(
       lesson.codes.map((c) => COUNTRY_BY_CODE[c]).filter(Boolean),
       "c2c",
-      { kind: "lesson", id: lesson.id, region: lesson.region, dir: "c2c" }
+      "type",
+      { kind: "lesson", id: lesson.id, region: lesson.region, dir: "c2c", fmt: "type" }
     );
   }
 
@@ -119,14 +125,20 @@ export class CapitalsController {
     this.studyLesson = null;
     this.region = region;
     const regCountries = getActiveCountries(this.getListMode()).filter((c) => c.region === region);
-    this.startRun(regCountries, "c2c", { kind: "region", id: region, region, dir: "c2c" });
+    this.startRun(regCountries, "c2c", "type", {
+      kind: "region",
+      id: region,
+      region,
+      dir: "c2c",
+      fmt: "type",
+    });
   }
 
   startFinalQuiz(onReturnToLearn?: () => void): void {
     this.onReturnToLearn = onReturnToLearn || null;
     this.studyLesson = null;
     const allCountries = getActiveCountries(this.getListMode());
-    this.startRun(allCountries, "mixed", { kind: "quick", dir: "mixed" });
+    this.startRun(allCountries, "mixed", "mixed", { kind: "quick", dir: "mixed", fmt: "mixed" });
   }
 
   abortRun(): void {
@@ -254,7 +266,8 @@ export class CapitalsController {
         this.startRun(
           l.codes.map((c) => COUNTRY_BY_CODE[c]).filter(Boolean),
           "c2c",
-          { kind: "lesson", id: l.id, region: l.region, dir: "c2c" }
+          "type",
+          { kind: "lesson", id: l.id, region: l.region, dir: "c2c", fmt: "type" }
         );
       });
       row.append(stBtn, testBtn);
@@ -289,11 +302,12 @@ export class CapitalsController {
     go.disabled = !allPassed;
     go.textContent = t("learnStartRegionQuiz", lang);
     go.addEventListener("click", () => {
-      this.startRun(regCountries, "c2c", {
+      this.startRun(regCountries, "c2c", "type", {
         kind: "region",
         id: this.region,
         region: this.region,
         dir: "c2c",
+        fmt: "type",
       });
     });
     rqBox.appendChild(go);
@@ -392,11 +406,12 @@ export class CapitalsController {
     testBtn.addEventListener("click", () => {
       const listC = lesson.codes.map((c) => COUNTRY_BY_CODE[c]).filter(Boolean);
       this.studyLesson = null;
-      this.startRun(listC, "c2c", {
+      this.startRun(listC, "c2c", "type", {
         kind: "lesson",
         id: lesson.id,
         region: lesson.region,
         dir: "c2c",
+        fmt: "type",
       });
     });
     this.root.appendChild(testBtn);
@@ -463,6 +478,37 @@ export class CapitalsController {
     dirDiv.appendChild(dirRow);
     box.appendChild(dirDiv);
 
+    const fmtDiv = document.createElement("div");
+    const fmtH = document.createElement("h2");
+    fmtH.className = "mb-2";
+    fmtH.textContent = t("acFormat", lang);
+    fmtDiv.appendChild(fmtH);
+    const fmtRow = document.createElement("div");
+    fmtRow.className = "chip-row";
+    (
+      [
+        ["mc", t("acFmtMc", lang)],
+        ["type", t("acFmtType", lang)],
+        ["mixed", t("acFmtMixed", lang)],
+      ] as [CapFormat, string][]
+    ).forEach(([val, label]) => {
+      const l = document.createElement("label");
+      l.className = "choice-chip";
+      const inp = document.createElement("input");
+      inp.type = "radio";
+      inp.name = "capFmt";
+      inp.checked = this.quickFmt === val;
+      inp.addEventListener("change", () => {
+        this.quickFmt = val;
+      });
+      const sp = document.createElement("span");
+      sp.textContent = label;
+      l.append(inp, sp);
+      fmtRow.appendChild(l);
+    });
+    fmtDiv.appendChild(fmtRow);
+    box.appendChild(fmtDiv);
+
     const cntDiv = document.createElement("div");
     const cntH = document.createElement("h2");
     cntH.className = "mb-2";
@@ -498,18 +544,44 @@ export class CapitalsController {
       );
       const count = this.quickCount === 0 ? pool.length : Math.min(this.quickCount, pool.length);
       const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, count);
-      this.startRun(shuffled, this.quickDir, { kind: "quick", dir: this.quickDir });
+      this.startRun(shuffled, this.quickDir, this.quickFmt, {
+        kind: "quick",
+        dir: this.quickDir,
+        fmt: this.quickFmt,
+      });
     });
     box.appendChild(startBtn);
     this.root.appendChild(box);
   }
 
-  private startRun(countries: Country[], dir: CapDirection, ctx: CapRunCtx): void {
+  private buildMcChoices(c: Country): string[] {
+    const targetCap = c.capEn.trim().toLowerCase();
+    const active = getActiveCountries(this.getListMode());
+    const eligible = (o: Country) =>
+      o.code !== c.code && Boolean(o.capEn) && o.capEn.trim().toLowerCase() !== targetCap;
+    const sameReg = active.filter((o) => o.region === c.region && eligible(o));
+    const otherReg = active.filter((o) => o.region !== c.region && eligible(o));
+    const distractors = [
+      ...sameReg.sort(() => Math.random() - 0.5),
+      ...otherReg.sort(() => Math.random() - 0.5),
+    ]
+      .slice(0, 3)
+      .map((o) => o.code);
+    return [c.code, ...distractors].sort(() => Math.random() - 0.5);
+  }
+
+  private startRun(countries: Country[], dir: CapDirection, fmt: CapFormat, ctx: CapRunCtx): void {
     const shuffled = [...countries].sort(() => Math.random() - 0.5);
-    this.questions = shuffled.map((c) => ({
-      country: c,
-      dir: dir === "mixed" ? (Math.random() < 0.5 ? "c2c" : "cap2c") : dir,
-    }));
+    this.questions = shuffled.map((c) => {
+      const qFmt: "mc" | "type" =
+        fmt === "mixed" ? (Math.random() < 0.65 ? "mc" : "type") : fmt;
+      return {
+        country: c,
+        dir: dir === "mixed" ? (Math.random() < 0.5 ? "c2c" : "cap2c") : dir,
+        fmt: qFmt,
+        choices: qFmt === "mc" ? this.buildMcChoices(c) : undefined,
+      };
+    });
     this.idx = 0;
     this.answers = [];
     this.finished = false;
@@ -561,64 +633,118 @@ export class CapitalsController {
     stage.appendChild(prompt);
     this.root.appendChild(stage);
 
-    const input = document.createElement("input");
-    input.type = "text";
-    input.className = "text-input mb-3";
-    input.value = this.draftAnswer;
-    input.placeholder =
-      q.dir === "c2c"
-        ? lang === "ja"
-          ? t("capInputPhCapJa", lang)
-          : t("capInputPhCap", lang)
-        : t("capInputPhCountry", lang);
-    input.autocomplete = "off";
-    input.addEventListener("input", () => {
-      this.draftAnswer = input.value;
-    });
-
-    const submitCurrent = (skip = false) => {
-      const val = skip ? "" : input.value.trim();
-      const ok =
-        !skip &&
-        val.length > 0 &&
-        (q.dir === "c2c" ? isCapitalCorrect(val, q.country) : isCorrect(val, q.country, lang));
-      this.answers.push({ q, given: val, ok, attempted: true });
-      this.draftAnswer = "";
-      this.idx++;
-      if (this.idx >= this.questions.length) this.finishRun();
-      else this.render();
-    };
-
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.isComposing) {
-        e.preventDefault();
-        submitCurrent(false);
-      }
-    });
-    this.root.appendChild(input);
-    requestAnimationFrame(() => input.focus());
-
+    let activeInput: HTMLInputElement | null = null;
     const btns = document.createElement("div");
     btns.className = "flex flex-wrap gap-2";
 
-    const bSub = document.createElement("button");
-    bSub.type = "button";
-    bSub.className = "btn-primary";
-    bSub.textContent = t("btnSubmitNext", lang);
-    bSub.addEventListener("click", () => submitCurrent(false));
+    if (q.fmt === "mc" && q.choices) {
+      const grid = document.createElement("div");
+      grid.className = "grid-2 mb-4";
+      for (const chCode of q.choices) {
+        const chCountry = COUNTRY_BY_CODE[chCode];
+        if (!chCountry) continue;
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "btn-secondary text-left flex items-center gap-2.5";
+        if (q.dir === "c2c") {
+          const capLabel = capitalDisplayName(chCountry, lang);
+          b.textContent = capLabel;
+          b.addEventListener("click", () => {
+            const ok =
+              chCountry.code === q.country.code || isCapitalCorrect(chCountry.capEn, q.country);
+            this.answers.push({ q, given: capLabel, ok, attempted: true });
+            this.draftAnswer = "";
+            this.idx++;
+            if (this.idx >= this.questions.length) this.finishRun();
+            else this.render();
+          });
+        } else {
+          b.appendChild(renderFlagImgOrEmoji(chCountry.code, chCountry.name, "flag-thumb"));
+          const span = document.createElement("span");
+          const cLabel = countryDisplayName(chCountry, lang);
+          span.textContent = cLabel;
+          b.appendChild(span);
+          b.addEventListener("click", () => {
+            this.answers.push({
+              q,
+              given: cLabel,
+              ok: chCountry.code === q.country.code,
+              attempted: true,
+            });
+            this.draftAnswer = "";
+            this.idx++;
+            if (this.idx >= this.questions.length) this.finishRun();
+            else this.render();
+          });
+        }
+        grid.appendChild(b);
+      }
+      this.root.appendChild(grid);
+    } else {
+      const input = document.createElement("input");
+      activeInput = input;
+      input.type = "text";
+      input.className = "text-input mb-3";
+      input.value = this.draftAnswer;
+      input.placeholder =
+        q.dir === "c2c"
+          ? lang === "ja"
+            ? t("capInputPhCapJa", lang)
+            : t("capInputPhCap", lang)
+          : t("capInputPhCountry", lang);
+      input.autocomplete = "off";
+      input.addEventListener("input", () => {
+        this.draftAnswer = input.value;
+      });
+
+      const submitCurrent = (skip = false) => {
+        const val = skip ? "" : input.value.trim();
+        const ok =
+          !skip &&
+          val.length > 0 &&
+          (q.dir === "c2c" ? isCapitalCorrect(val, q.country) : isCorrect(val, q.country, lang));
+        this.answers.push({ q, given: val, ok, attempted: true });
+        this.draftAnswer = "";
+        this.idx++;
+        if (this.idx >= this.questions.length) this.finishRun();
+        else this.render();
+      };
+
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.isComposing) {
+          e.preventDefault();
+          submitCurrent(false);
+        }
+      });
+      this.root.appendChild(input);
+      requestAnimationFrame(() => input.focus());
+
+      const bSub = document.createElement("button");
+      bSub.type = "button";
+      bSub.className = "btn-primary";
+      bSub.textContent = t("btnSubmitNext", lang);
+      bSub.addEventListener("click", () => submitCurrent(false));
+      btns.appendChild(bSub);
+    }
 
     const bSkip = document.createElement("button");
     bSkip.type = "button";
     bSkip.className = "btn-secondary";
     bSkip.textContent = t("btnSkip", lang);
-    bSkip.addEventListener("click", () => submitCurrent(true));
+    bSkip.addEventListener("click", () => {
+      this.answers.push({ q, given: "", ok: false, attempted: true });
+      this.draftAnswer = "";
+      this.idx++;
+      if (this.idx >= this.questions.length) this.finishRun();
+      else this.render();
+    });
 
     const bFin = document.createElement("button");
     bFin.type = "button";
     bFin.className = "btn-secondary";
     bFin.textContent = t("btnFinishNow", lang);
     bFin.addEventListener("click", () => {
-      const typed = input.value.trim();
+      const typed = activeInput ? activeInput.value.trim() : "";
       if (typed) {
         const ok =
           q.dir === "c2c" ? isCapitalCorrect(typed, q.country) : isCorrect(typed, q.country, lang);
@@ -633,7 +759,7 @@ export class CapitalsController {
       this.finishRun();
     });
 
-    btns.append(bSub, bSkip, bFin);
+    btns.append(bSkip, bFin);
     this.root.appendChild(btns);
   }
 
@@ -774,10 +900,12 @@ export class CapitalsController {
         bNext.className = "btn-primary";
         bNext.textContent = t("btnNextLesson", lang);
         bNext.addEventListener("click", () => {
+          const fmt = this.runCtx?.fmt || "type";
           this.startRun(
             nextL.codes.map((c) => COUNTRY_BY_CODE[c]).filter(Boolean),
             "c2c",
-            { kind: "lesson", id: nextL.id, region: nextL.region, dir: "c2c" }
+            fmt,
+            { kind: "lesson", id: nextL.id, region: nextL.region, dir: "c2c", fmt }
           );
         });
         actions.appendChild(bNext);
@@ -810,7 +938,7 @@ export class CapitalsController {
     bRetry.addEventListener("click", () => {
       const ctx = this.runCtx!;
       const countries = this.questions.map((q) => q.country);
-      this.startRun(countries, ctx.dir, ctx);
+      this.startRun(countries, ctx.dir, ctx.fmt, ctx);
     });
     actions.appendChild(bRetry);
 

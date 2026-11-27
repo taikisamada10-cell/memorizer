@@ -143,7 +143,8 @@ export interface LearnProgress {
 export type PairStats = Record<string, [number, number]>;
 
 export interface StartPrefs {
-  game: "type" | "click";
+  game: "type" | "click" | "mc";
+  flagGame?: "type" | "mc";
   regions: RegionId[];
   count: number;
   prioritizeMissed: boolean;
@@ -304,6 +305,6 @@ export interface QuizContext {
   id?: string;
   region?: RegionId;
   lessonCodes?: string[];
-  game: "type" | "click";
+  game: "type" | "click" | "mc";
   mode: "map" | "flag";
 }

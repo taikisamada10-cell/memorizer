@@ -119,6 +119,7 @@ export class WorldQuizApp {
 
   private quizCtx: QuizContext | null = null;
   private quizOrder: Country[] = [];
+  private quizMcChoices: string[][] = [];
   private quizIdx = 0;
   private quizRows: QuizRow[] = [];
   private quizStartMs = 0;
@@ -612,9 +613,16 @@ export class WorldQuizApp {
     if (topic === "map" || topic === "flag") {
       const all = getActiveCountries(this.listMode);
       const isMap = topic === "map" && !WORLD.failed;
+      const finalGame = isMap
+        ? WORLD.loaded
+          ? this.startPrefs.game
+          : this.startPrefs.game === "click"
+            ? "type"
+            : this.startPrefs.game
+        : this.startPrefs.flagGame || "type";
       this.launchCountryQuiz(all, {
         kind: "free",
-        game: isMap && WORLD.loaded ? this.startPrefs.game : "type",
+        game: finalGame,
         mode: isMap ? "map" : "flag",
       });
       return;
@@ -1340,15 +1348,15 @@ export class WorldQuizApp {
       startBtn.disabled = !mapAttemptDone || pool.length === 0;
     };
 
+    const gamePanel = document.createElement("div");
+    gamePanel.className = "glass-panel";
+    const gH = document.createElement("h2");
+    gH.textContent = t("optGame", this.lang);
+    gamePanel.appendChild(gH);
+    const gRow = document.createElement("div");
+    gRow.className = "chip-row";
     if (isMap) {
-      const gamePanel = document.createElement("div");
-      gamePanel.className = "glass-panel";
-      const gH = document.createElement("h2");
-      gH.textContent = t("optGame", this.lang);
-      gamePanel.appendChild(gH);
-      const gRow = document.createElement("div");
-      gRow.className = "chip-row";
-      (["type", "click"] as const).forEach((g) => {
+      (["type", "mc", "click"] as const).forEach((g) => {
         const lbl = document.createElement("label");
         lbl.className = "choice-chip";
         const inp = document.createElement("input");
@@ -1362,13 +1370,35 @@ export class WorldQuizApp {
           updateCountSummary();
         });
         const sp = document.createElement("span");
-        sp.textContent = g === "type" ? t("optType", this.lang) : t("optClick", this.lang);
+        sp.textContent =
+          g === "type" ? t("optType", this.lang) : g === "mc" ? t("optMc", this.lang) : t("optClick", this.lang);
         lbl.append(inp, sp);
         gRow.appendChild(lbl);
       });
-      gamePanel.appendChild(gRow);
-      grid.appendChild(gamePanel);
+    } else {
+      const curFlagGame = this.startPrefs.flagGame === "mc" ? "mc" : "type";
+      (["type", "mc"] as const).forEach((g) => {
+        const lbl = document.createElement("label");
+        lbl.className = "choice-chip";
+        const inp = document.createElement("input");
+        inp.type = "radio";
+        inp.name = "startFlagGame";
+        inp.checked = curFlagGame === g;
+        inp.addEventListener("change", () => {
+          this.startPrefs.flagGame = g;
+          saveStartPrefs(this.startPrefs);
+          updateCountSummary();
+        });
+        const sp = document.createElement("span");
+        sp.textContent = g === "type" ? t("optType", this.lang) : t("optMc", this.lang);
+        lbl.append(inp, sp);
+        gRow.appendChild(lbl);
+      });
+    }
+    gamePanel.appendChild(gRow);
+    grid.appendChild(gamePanel);
 
+    if (isMap) {
       const stylePanel = document.createElement("div");
       stylePanel.className = "glass-panel";
       const sH = document.createElement("h2");
@@ -1552,7 +1582,7 @@ export class WorldQuizApp {
     startBtn.addEventListener("click", () => {
       const pool = getPool();
       const order = this.buildOrder(pool);
-      const gameType = isMap ? this.startPrefs.game : "type";
+      const gameType = isMap ? this.startPrefs.game : this.startPrefs.flagGame || "type";
       this.launchCountryQuiz(order, {
         kind: "free",
         game: gameType,
@@ -1563,6 +1593,18 @@ export class WorldQuizApp {
     el.appendChild(sticky);
 
     updateCountSummary();
+  }
+
+  private buildCountryMcChoices(target: Country): string[] {
+    const active = getActiveCountries(this.listMode);
+    const sameReg = fisherYates(
+      active.filter((o) => o.code !== target.code && o.region === target.region)
+    );
+    const otherReg = fisherYates(
+      active.filter((o) => o.code !== target.code && o.region !== target.region)
+    );
+    const distractors = [...sameReg, ...otherReg].slice(0, 3).map((o) => o.code);
+    return fisherYates([target.code, ...distractors]);
   }
 
   private buildOrder(pool: Country[]): Country[] {
@@ -1595,6 +1637,7 @@ export class WorldQuizApp {
 
     this.quizCtx = ctx;
     this.quizOrder = list;
+    this.quizMcChoices = ctx.game === "mc" ? list.map((c) => this.buildCountryMcChoices(c)) : [];
     this.quizIdx = 0;
     this.quizRows = [];
     this.quizDraft = "";
@@ -1703,53 +1746,94 @@ export class WorldQuizApp {
       }
     }
 
-    const input = document.createElement("input");
-    input.type = "text";
-    input.className = "text-input mb-3";
-    input.value = this.quizDraft;
-    input.placeholder =
-      this.lang === "ja" ? t("quizInputPhJa", this.lang) : t("quizInputPh", this.lang);
-    input.autocomplete = "off";
-    input.addEventListener("input", () => {
-      this.quizDraft = input.value;
-    });
-
-    const submitCurrent = (skip = false) => {
-      const given = skip ? "" : input.value.trim();
-      const ok = !skip && given.length > 0 && isCorrect(given, current, this.lang);
-      const ms = performance.now() - this.questionStartMs;
-      this.pushAnswer({
-        country: current,
-        given,
-        givenCode: given ? guessCode(given, this.lang) : null,
-        ok,
-        attempted: true,
-        ms,
-      });
-    };
-
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.isComposing) {
-        e.preventDefault();
-        submitCurrent(false);
-      }
-    });
-    el.appendChild(input);
-    requestAnimationFrame(() => input.focus());
-
+    let activeInput: HTMLInputElement | null = null;
     const btns = document.createElement("div");
     btns.className = "flex flex-wrap gap-2";
-    const bSub = document.createElement("button");
-    bSub.type = "button";
-    bSub.className = "btn-primary";
-    bSub.textContent = t("btnSubmitNext", this.lang);
-    bSub.addEventListener("click", () => submitCurrent(false));
+
+    if (ctx.game === "mc") {
+      const choices = this.quizMcChoices[this.quizIdx] || this.buildCountryMcChoices(current);
+      const choiceGrid = document.createElement("div");
+      choiceGrid.className = "grid-2 mb-4";
+      for (const chCode of choices) {
+        const ch = COUNTRY_BY_CODE[chCode];
+        if (!ch) continue;
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "btn-secondary text-left font-semibold";
+        b.textContent = countryDisplayName(ch, this.lang);
+        b.addEventListener("click", () => {
+          const ms = performance.now() - this.questionStartMs;
+          this.pushAnswer({
+            country: current,
+            given: countryDisplayName(ch, this.lang),
+            givenCode: ch.code,
+            ok: ch.code === current.code,
+            attempted: true,
+            ms,
+          });
+        });
+        choiceGrid.appendChild(b);
+      }
+      el.appendChild(choiceGrid);
+    } else {
+      const input = document.createElement("input");
+      activeInput = input;
+      input.type = "text";
+      input.className = "text-input mb-3";
+      input.value = this.quizDraft;
+      input.placeholder =
+        this.lang === "ja" ? t("quizInputPhJa", this.lang) : t("quizInputPh", this.lang);
+      input.autocomplete = "off";
+      input.addEventListener("input", () => {
+        this.quizDraft = input.value;
+      });
+
+      const submitTyped = () => {
+        const given = input.value.trim();
+        const ok = given.length > 0 && isCorrect(given, current, this.lang);
+        const ms = performance.now() - this.questionStartMs;
+        this.pushAnswer({
+          country: current,
+          given,
+          givenCode: given ? guessCode(given, this.lang) : null,
+          ok,
+          attempted: true,
+          ms,
+        });
+      };
+
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.isComposing) {
+          e.preventDefault();
+          submitTyped();
+        }
+      });
+      el.appendChild(input);
+      requestAnimationFrame(() => input.focus());
+
+      const bSub = document.createElement("button");
+      bSub.type = "button";
+      bSub.className = "btn-primary";
+      bSub.textContent = t("btnSubmitNext", this.lang);
+      bSub.addEventListener("click", submitTyped);
+      btns.appendChild(bSub);
+    }
 
     const bSkip = document.createElement("button");
     bSkip.type = "button";
     bSkip.className = "btn-secondary";
     bSkip.textContent = t("btnSkip", this.lang);
-    bSkip.addEventListener("click", () => submitCurrent(true));
+    bSkip.addEventListener("click", () => {
+      const ms = performance.now() - this.questionStartMs;
+      this.pushAnswer({
+        country: current,
+        given: "",
+        givenCode: null,
+        ok: false,
+        attempted: true,
+        ms,
+      });
+    });
 
     const bFin = document.createElement("button");
     bFin.type = "button";
@@ -1762,7 +1846,7 @@ export class WorldQuizApp {
 
     const renderFinConfirm = () => {
       finConfirm.replaceChildren();
-      const typed = input.value.trim();
+      const typed = activeInput ? activeInput.value.trim() : "";
       const rem = this.quizOrder.length - this.quizIdx - (typed ? 1 : 0);
       const msg = document.createElement("span");
       msg.className = "inline-confirm-msg";
@@ -1773,7 +1857,9 @@ export class WorldQuizApp {
       yes.type = "button";
       yes.className = "btn-primary btn-sm";
       yes.textContent = t("finishConfirmYes", this.lang);
-      yes.addEventListener("click", () => this.finishNowWithDraft(input.value.trim()));
+      yes.addEventListener("click", () =>
+        this.finishNowWithDraft(activeInput ? activeInput.value.trim() : "")
+      );
       const no = document.createElement("button");
       no.type = "button";
       no.className = "btn-secondary btn-sm";
@@ -1791,7 +1877,7 @@ export class WorldQuizApp {
       renderFinConfirm();
       finConfirm.style.display = "flex";
     });
-    btns.append(bSub, bSkip, bFin);
+    btns.append(bSkip, bFin);
     el.appendChild(btns);
     if (this.showFinishConfirm) renderFinConfirm();
     el.appendChild(finConfirm);
@@ -2211,7 +2297,7 @@ export class WorldQuizApp {
           id: p.ctx.region,
           region: p.ctx.region,
           lessonCodes: regCountries.map((c) => c.code),
-          game: "type",
+          game: p.ctx.game,
           mode: p.ctx.mode,
         });
       },

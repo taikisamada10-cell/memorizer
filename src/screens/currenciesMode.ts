@@ -19,13 +19,14 @@ import type { Country, CountryFact, Lang, Lesson, ListMode, RegionId } from "../
 import { openProfileDialog } from "./profileDialog";
 import { renderFlagImgOrEmoji } from "./resultsAnalysis";
 
-type CurrDirection = "c2curr" | "curr2c" | "mixed";
+type CurrDirection = "c2curr" | "curr2c_name" | "curr2c_logo" | "curr2c_full" | "mixed";
+type ResolvedCurrDir = "c2curr" | "curr2c_name" | "curr2c_logo" | "curr2c_full";
 type CurrFormat = "mc" | "type" | "mixed";
 
 interface CurrQuestion {
   country: Country;
   facts: CountryFact;
-  dir: "c2curr" | "curr2c";
+  dir: ResolvedCurrDir;
   fmt: "mc" | "type";
   choices?: string[];
 }
@@ -45,8 +46,78 @@ interface CurrRunCtx {
   fmt: CurrFormat;
 }
 
+const UNIT_EN_OVERRIDES: Record<string, string> = {
+  "Euro": "Euro",
+  "Pound sterling": "Pound sterling",
+  "West African CFA franc": "CFA franc",
+  "Central African CFA franc": "CFA franc",
+  "East Caribbean dollar": "Dollar",
+  "Chinese yuan (Renminbi)": "Yuan (Renminbi)",
+  "Israeli new shekel": "New shekel",
+  "Israeli new shekel / Jordanian dinar": "New shekel / Dinar",
+  "Bosnia convertible mark": "Convertible mark",
+  "Panamanian balboa / USD": "Balboa",
+  "Tuvaluan dollar / AUD": "Dollar",
+  "Zimbabwe Gold": "Gold",
+  "New Taiwan dollar": "Dollar",
+  "US dollar": "Dollar",
+};
+
+const UNIT_JA_OVERRIDES: Record<string, string> = {
+  "ユーロ": "ユーロ",
+  "日本円": "円",
+  "米ドル": "ドル",
+  "英ポンド": "ポンド",
+  "韓国ウォン": "ウォン",
+  "北朝鮮ウォン": "ウォン",
+  "ニュー台湾ドル": "ドル",
+  "ソロモン諸島ドル": "ドル",
+  "西アフリカCFAフラン": "CFAフラン",
+  "中部アフリカCFAフラン": "CFAフラン",
+  "人民元": "人民元",
+  "新シェケル": "新シェケル",
+  "新シェケル・ディナール": "新シェケル・ディナール",
+  "兌換マルク": "兌換マルク",
+  "UAEディルハム": "ディルハム",
+  "パナマ・バルボア・米ドル": "バルボア",
+  "ツバル・ドル・豪ドル": "ドル",
+  "東カリブ・ドル": "ドル",
+  "ジンバブエ・ゴールド": "ゴールド",
+};
+
+export function currencyUnitName(f: CountryFact, lang: Lang): string {
+  if (lang === "ja") {
+    const raw = f.currencyJa;
+    if (UNIT_JA_OVERRIDES[raw]) return UNIT_JA_OVERRIDES[raw];
+    const parts = raw.split("・");
+    return parts[parts.length - 1] || raw;
+  }
+  const raw = f.currencyEn;
+  if (UNIT_EN_OVERRIDES[raw]) return UNIT_EN_OVERRIDES[raw];
+  const parts = raw.trim().split(/\s+/);
+  const last = parts[parts.length - 1] || raw;
+  return last.charAt(0).toUpperCase() + last.slice(1);
+}
+
 export function currencyLabel(f: CountryFact, lang: Lang): string {
   return `${lang === "ja" ? f.currencyJa : f.currencyEn} (${f.currencyCode} · ${f.currencySymbol})`;
+}
+
+function isCountryMatchForCurrQuestion(country: Country, q: CurrQuestion): boolean {
+  if (country.code === q.country.code) return true;
+  const cf = COUNTRY_FACTS[country.code];
+  if (!cf) return false;
+  if (cf.currencyCode === q.facts.currencyCode) return true;
+  if (q.dir === "curr2c_name") {
+    if (norm(currencyUnitName(cf, "en")) === norm(currencyUnitName(q.facts, "en"))) return true;
+    if (normJa(currencyUnitName(cf, "ja")) === normJa(currencyUnitName(q.facts, "ja"))) return true;
+  }
+  if (q.dir === "curr2c_logo") {
+    if (cf.currencySymbol.trim().toLowerCase() === q.facts.currencySymbol.trim().toLowerCase()) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isCurrencyAnswerMatch(input: string, f: CountryFact, lang: Lang): boolean {
@@ -509,7 +580,9 @@ export class CurrenciesController {
     (
       [
         ["c2curr", t("currDirC2Curr", lang)],
-        ["curr2c", t("currDirCurr2C", lang)],
+        ["curr2c_name", t("currDirCurr2CName", lang)],
+        ["curr2c_logo", t("currDirCurr2CLogo", lang)],
+        ["curr2c_full", t("currDirCurr2CFull", lang)],
         ["mixed", t("capDirMixed", lang)],
       ] as [CurrDirection, string][]
     ).forEach(([val, label]) => {
@@ -608,7 +681,7 @@ export class CurrenciesController {
     this.root.appendChild(box);
   }
 
-  private buildMcChoices(c: Country, f: CountryFact, dir: "c2curr" | "curr2c"): string[] {
+  private buildMcChoices(c: Country, f: CountryFact, dir: ResolvedCurrDir): string[] {
     const allFacts = Object.values(COUNTRY_FACTS);
     if (dir === "c2curr") {
       const picked = new Map<string, string>();
@@ -622,18 +695,31 @@ export class CurrenciesController {
       }
       return Array.from(picked.values()).sort(() => Math.random() - 0.5);
     }
-    const sameReg = getActiveCountries(this.getListMode()).filter(
-      (o) =>
-        o.code !== c.code &&
-        o.region === c.region &&
-        COUNTRY_FACTS[o.code]?.currencyCode !== f.currencyCode
-    );
-    const otherReg = getActiveCountries(this.getListMode()).filter(
-      (o) =>
-        o.code !== c.code &&
-        o.region !== c.region &&
-        COUNTRY_FACTS[o.code]?.currencyCode !== f.currencyCode
-    );
+
+    const targetUnitEn = norm(currencyUnitName(f, "en"));
+    const targetUnitJa = normJa(currencyUnitName(f, "ja"));
+    const targetSym = f.currencySymbol.trim().toLowerCase();
+
+    const isEligibleDistractor = (o: Country): boolean => {
+      if (o.code === c.code) return false;
+      const of = COUNTRY_FACTS[o.code];
+      if (!of || of.currencyCode === f.currencyCode) return false;
+      if (dir === "curr2c_name") {
+        if (
+          norm(currencyUnitName(of, "en")) === targetUnitEn ||
+          normJa(currencyUnitName(of, "ja")) === targetUnitJa
+        ) {
+          return false;
+        }
+      } else if (dir === "curr2c_logo") {
+        if (of.currencySymbol.trim().toLowerCase() === targetSym) return false;
+      }
+      return true;
+    };
+
+    const active = getActiveCountries(this.getListMode());
+    const sameReg = active.filter((o) => o.region === c.region && isEligibleDistractor(o));
+    const otherReg = active.filter((o) => o.region !== c.region && isEligibleDistractor(o));
     const distractors = [
       ...sameReg.sort(() => Math.random() - 0.5),
       ...otherReg.sort(() => Math.random() - 0.5),
@@ -652,10 +738,11 @@ export class CurrenciesController {
     const shuffled = [...countries]
       .filter((c) => Boolean(COUNTRY_FACTS[c.code]))
       .sort(() => Math.random() - 0.5);
+    const mixedPool: ResolvedCurrDir[] = ["c2curr", "curr2c_name", "curr2c_logo"];
     this.questions = shuffled.map((c) => {
       const f = COUNTRY_FACTS[c.code];
-      const qDir: "c2curr" | "curr2c" =
-        dir === "mixed" ? (Math.random() < 0.5 ? "c2curr" : "curr2c") : dir;
+      const qDir: ResolvedCurrDir =
+        dir === "mixed" ? mixedPool[Math.floor(Math.random() * mixedPool.length)] : dir;
       const qFmt: "mc" | "type" =
         fmt === "mixed" ? (Math.random() < 0.65 ? "mc" : "type") : fmt;
       return {
@@ -706,6 +793,16 @@ export class CurrenciesController {
     stage.className = "flag-stage flex-col gap-3 mb-4 text-center";
     if (q.dir === "c2curr") {
       stage.appendChild(renderFlagImgOrEmoji(q.country.code, q.country.name, "flag-img-lg"));
+    } else if (q.dir === "curr2c_name") {
+      const unitEl = document.createElement("div");
+      unitEl.className = "score-hero";
+      unitEl.textContent = currencyUnitName(q.facts, lang);
+      stage.appendChild(unitEl);
+    } else if (q.dir === "curr2c_logo") {
+      const logoEl = document.createElement("div");
+      logoEl.className = "currency-logo-medallion";
+      logoEl.textContent = q.facts.currencySymbol;
+      stage.appendChild(logoEl);
     } else {
       const sym = document.createElement("div");
       sym.className = "score-hero";
@@ -715,12 +812,19 @@ export class CurrenciesController {
     const prompt = document.createElement("div");
     prompt.className = "text-xl font-bold";
     prompt.style.fontFamily = "var(--font-disp)";
-    prompt.textContent =
-      q.dir === "c2curr"
-        ? t("currPromptC2Curr", lang, { country: countryDisplayName(q.country, lang) })
-        : t("currPromptCurr2C", lang, {
-            currency: lang === "ja" ? q.facts.currencyJa : q.facts.currencyEn,
-          });
+    if (q.dir === "c2curr") {
+      prompt.textContent = t("currPromptC2Curr", lang, {
+        country: countryDisplayName(q.country, lang),
+      });
+    } else if (q.dir === "curr2c_name") {
+      prompt.textContent = t("currPromptNameOnly2C", lang);
+    } else if (q.dir === "curr2c_logo") {
+      prompt.textContent = t("currPromptLogoOnly2C", lang);
+    } else {
+      prompt.textContent = t("currPromptCurr2C", lang, {
+        currency: lang === "ja" ? q.facts.currencyJa : q.facts.currencyEn,
+      });
+    }
     stage.appendChild(prompt);
     this.root.appendChild(stage);
 
@@ -750,9 +854,7 @@ export class CurrenciesController {
           span.textContent = cc ? countryDisplayName(cc, lang) : chCode;
           b.appendChild(span);
           b.addEventListener("click", () => {
-            const cf = COUNTRY_FACTS[chCode];
-            const ok =
-              chCode === q.country.code || cf?.currencyCode === q.facts.currencyCode;
+            const ok = cc ? isCountryMatchForCurrQuestion(cc, q) : chCode === q.country.code;
             this.answers.push({
               q,
               given: span.textContent || chCode,
@@ -779,11 +881,8 @@ export class CurrenciesController {
       const checkTyped = (val: string) => {
         if (!val) return false;
         if (q.dir === "c2curr") return isCurrencyAnswerMatch(val, q.facts, lang);
-        if (isCorrect(val, q.country, lang)) return true;
         return Object.values(COUNTRY_BY_CODE).some(
-          (other) =>
-            COUNTRY_FACTS[other.code]?.currencyCode === q.facts.currencyCode &&
-            isCorrect(val, other, lang)
+          (other) => isCountryMatchForCurrQuestion(other, q) && isCorrect(val, other, lang)
         );
       };
       const submitTyped = (skip = false) => {
@@ -1054,7 +1153,11 @@ export class CurrenciesController {
         const promptLabel =
           m.q.dir === "c2curr"
             ? countryDisplayName(m.q.country, lang)
-            : currencyLabel(m.q.facts, lang);
+            : m.q.dir === "curr2c_name"
+              ? `${currencyUnitName(m.q.facts, lang)} (${currencyLabel(m.q.facts, lang)})`
+              : m.q.dir === "curr2c_logo"
+                ? `${m.q.facts.currencySymbol} (${currencyLabel(m.q.facts, lang)})`
+                : currencyLabel(m.q.facts, lang);
         const correctLabel =
           m.q.dir === "c2curr"
             ? currencyLabel(m.q.facts, lang)
