@@ -1760,6 +1760,17 @@ dialog.glass-dialog.glass-dialog-sm {
   width: min(460px, 100vw - 24px);
 }
 
+dialog.glass-dialog.is-map-expanded {
+  width: min(1280px, 100vw - 20px);
+  max-height: 94vh;
+  padding: 18px 22px;
+}
+
+dialog.glass-dialog.is-map-expanded .map-viewport {
+  aspect-ratio: auto;
+  height: min(68vh, 720px);
+}
+
 dialog.glass-dialog::backdrop {
   background: rgba(4, 16, 36, 0.56);
   backdrop-filter: blur(3px);

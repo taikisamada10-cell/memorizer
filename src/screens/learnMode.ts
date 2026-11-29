@@ -72,7 +72,7 @@ import type {
   UsStateLesson,
 } from "../types";
 import { buildAreaCodeMapSlot } from "./areaCodesMode";
-import { renderFlagImgOrEmoji } from "./resultsAnalysis";
+import { openCountryModal, renderFlagImgOrEmoji } from "./resultsAnalysis";
 
 export type LearnTopic =
   | "map"
@@ -3649,6 +3649,16 @@ export class LearnController {
           if (idx < lesson.codes.length - 1) selectCode(lesson.codes[idx + 1]);
         });
         nav.append(prevBtn, nextBtn);
+        if (!isHidden && WORLD.loaded) {
+          const mapBtn = document.createElement("button");
+          mapBtn.type = "button";
+          mapBtn.className = "btn-secondary btn-sm whitespace-nowrap shrink-0";
+          mapBtn.textContent = `⤢ ${t("reviewViewOnMap", lang)}`;
+          mapBtn.addEventListener("click", () => {
+            openCountryModal(c, lang, this.cb.getMapStyle(), { startExpanded: true });
+          });
+          nav.appendChild(mapBtn);
+        }
         spotlight.appendChild(nav);
       };
 

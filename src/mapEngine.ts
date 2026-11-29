@@ -451,6 +451,8 @@ export interface MapViewOptions {
   onStyleChange?: (style: MapStyle) => void;
   onSatFail?: () => void;
   onCountryClick?: (code: string) => void;
+  onToggleExpand?: (expanded: boolean) => void;
+  expanded?: boolean;
   clickMode?: boolean;
   interactive?: boolean;
 }
@@ -461,6 +463,8 @@ export class MapView {
   private onStyleChange?: (style: MapStyle) => void;
   private onSatFail?: () => void;
   private onCountryClick?: (code: string) => void;
+  private onToggleExpand?: (expanded: boolean) => void;
+  private expanded = false;
   private clickMode: boolean;
 
   private wrapEl: HTMLDivElement;
@@ -485,6 +489,7 @@ export class MapView {
   private ringGroup: SVGGElement;
   private satAttrib: HTMLDivElement;
   private satBtn: HTMLButtonElement | null = null;
+  private expandBtn: HTMLButtonElement | null = null;
 
   private baseMarkers: { el: SVGCircleElement; size: number }[] = [];
   private vx = 0;
@@ -533,6 +538,8 @@ export class MapView {
     this.onStyleChange = opts.onStyleChange;
     this.onSatFail = opts.onSatFail;
     this.onCountryClick = opts.onCountryClick;
+    this.onToggleExpand = opts.onToggleExpand;
+    this.expanded = Boolean(opts.expanded);
     this.clickMode = Boolean(opts.clickMode);
 
     this.container.innerHTML = "";
@@ -715,7 +722,28 @@ export class MapView {
     if (this.style === "satellite") sat.classList.add("active");
     this.satBtn = sat;
     ctrls.appendChild(sat);
+
+    if (this.onToggleExpand) {
+      const exp = mkBtn(
+        this.expanded ? "⤡" : "⤢",
+        this.expanded ? "Shrink map" : "Expand map",
+        () => {
+          this.setExpanded(!this.expanded);
+          this.onToggleExpand?.(this.expanded);
+        }
+      );
+      this.expandBtn = exp;
+      ctrls.appendChild(exp);
+    }
     this.wrapEl.appendChild(ctrls);
+  }
+
+  setExpanded(expanded: boolean): void {
+    this.expanded = expanded;
+    if (this.expandBtn) {
+      this.expandBtn.textContent = expanded ? "⤡" : "⤢";
+      this.expandBtn.title = expanded ? "Shrink map" : "Expand map";
+    }
   }
 
   setStyle(style: MapStyle): void {
