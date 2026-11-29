@@ -114,6 +114,9 @@ export interface LearnCallbacks {
   onTopicChange?: (topic: LearnTopic) => void;
 }
 
+export type StudyMode = "explore" | "flashcards" | "match" | "blitz" | "scramble";
+export type PracticeMode = "flashcards" | "match" | "blitz" | "scramble";
+
 interface FlashCardItem {
   key: string;
   badgeText?: string;
@@ -135,6 +138,34 @@ interface FlashDeckState {
   total: number;
   flipped: boolean;
   reverse: boolean;
+}
+
+interface PracticeItem {
+  key: string;
+  flagCode?: string;
+  flagName?: string;
+  badgeText?: string;
+  usStateId?: string;
+  promptText: string;
+  promptSub?: string;
+  answerText: string;
+  answerSub?: string;
+  matchLeftLabel: string;
+  matchRightLabel: string;
+  matchKey: string;
+  matchAltRightLabel?: string;
+  matchAltKey?: string;
+  scrambleTarget: string;
+  scramblePrompt: string;
+  scrambleSub?: string;
+  scrambleDigitBank?: boolean;
+  scrambleHideFlag?: boolean;
+  tip?: string;
+}
+
+interface PracticeDistractor {
+  text: string;
+  matchKey: string;
 }
 
 type CountryFactTopic = "cap" | "curr" | "dial" | "lang" | "tld" | "drive" | "sub";
@@ -164,6 +195,14 @@ function shuffleArr<T>(arr: T[]): T[] {
   return copy;
 }
 
+function formatElapsedTenths(ms: number): string {
+  const tenths = Math.floor(Math.max(0, ms) / 100);
+  const secsTotal = Math.floor(tenths / 10);
+  const mins = Math.floor(secsTotal / 60);
+  const secs = secsTotal % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}.${tenths % 10}`;
+}
+
 export class LearnController {
   private root: HTMLElement;
   private cb: LearnCallbacks;
@@ -171,7 +210,8 @@ export class LearnController {
   private topic: LearnTopic = "map";
   private currentRegion: RegionId = "Africa";
   private lessonGroupBy: "subregion" | "gdp" = "subregion";
-  private studyMode: "explore" | "flashcards" = "explore";
+  private studyMode: StudyMode = "explore";
+  private practiceMode: PracticeMode = "flashcards";
   private showFactsMap = true;
 
   private activeLesson: Lesson | null = null;
@@ -196,8 +236,12 @@ export class LearnController {
   private revealedUsStates = new Set<string>();
 
   private weakDeckActive = false;
+  private practiceRegionActive = false;
+  private practiceSeedKeys: string[] = [];
   private deckState: FlashDeckState | null = null;
   private flashKeyHandler: ((e: KeyboardEvent) => void) | null = null;
+  private practiceTimerId: number | null = null;
+  private practiceKeyHandler: ((e: KeyboardEvent) => void) | null = null;
 
   private showTips = false;
   private showOverviewGallery = false;
@@ -216,6 +260,8 @@ export class LearnController {
       this.activeAcLesson = null;
       this.activeUsLesson = null;
       this.weakDeckActive = false;
+      this.practiceRegionActive = false;
+      this.practiceSeedKeys = [];
       this.deckState = null;
       this.selectedCode = null;
       this.showSelectedDetails = false;
@@ -248,6 +294,8 @@ export class LearnController {
     this.activeAcLesson = null;
     this.activeUsLesson = null;
     this.weakDeckActive = false;
+    this.practiceRegionActive = false;
+    this.practiceSeedKeys = [];
     this.deckState = null;
     this.render();
   }
@@ -262,6 +310,8 @@ export class LearnController {
     this.activeLesson = hit.lesson;
     this.activeAcLesson = null;
     this.weakDeckActive = false;
+    this.practiceRegionActive = false;
+    this.practiceSeedKeys = [];
     this.deckState = null;
     this.selectedCode = hit.lesson.codes[0] || null;
     this.showSelectedDetails = false;
@@ -276,6 +326,7 @@ export class LearnController {
 
   destroyMap(): void {
     this.detachFlashKeys();
+    this.stopPracticeRuntime();
     this.mapView?.destroy();
     this.mapView = null;
   }
@@ -284,6 +335,17 @@ export class LearnController {
     if (this.flashKeyHandler) {
       window.removeEventListener("keydown", this.flashKeyHandler);
       this.flashKeyHandler = null;
+    }
+  }
+
+  private stopPracticeRuntime(): void {
+    if (this.practiceTimerId !== null) {
+      window.clearInterval(this.practiceTimerId);
+      this.practiceTimerId = null;
+    }
+    if (this.practiceKeyHandler) {
+      window.removeEventListener("keydown", this.practiceKeyHandler);
+      this.practiceKeyHandler = null;
     }
   }
 
@@ -599,13 +661,30 @@ export class LearnController {
 
     const acts = document.createElement("div");
     acts.className = "flex flex-wrap items-center gap-2";
+    const practiceBtn = document.createElement("button");
+    practiceBtn.type = "button";
+    practiceBtn.className = "btn-secondary btn-sm whitespace-nowrap shrink-0";
+    practiceBtn.textContent = t("learnPracticeRegion", lang);
+    practiceBtn.addEventListener("click", () => {
+      this.weakDeckActive = false;
+      this.practiceRegionActive = true;
+      this.practiceMode = "match";
+      this.deckState = null;
+      this.practiceSeedKeys = this.pickPracticeRegionKeys(topic);
+      this.cb.mascot.say("lessonOpen");
+      this.render();
+    });
+    acts.appendChild(practiceBtn);
+
     if (weakKeys.length > 0) {
       const weakBtn = document.createElement("button");
       weakBtn.type = "button";
-      weakBtn.className = "btn-secondary btn-sm tabular-nums";
+      weakBtn.className = "btn-secondary btn-sm tabular-nums whitespace-nowrap shrink-0";
       weakBtn.textContent = t("learnWeakSpotsBtn", lang, { n: weakKeys.length });
       weakBtn.addEventListener("click", () => {
+        this.practiceRegionActive = false;
         this.weakDeckActive = true;
+        this.practiceMode = "flashcards";
         this.deckState = null;
         this.cb.mascot.say("lessonOpen");
         this.render();
@@ -615,7 +694,7 @@ export class LearnController {
     if (onNext && nextLabel) {
       const nextBtn = document.createElement("button");
       nextBtn.type = "button";
-      nextBtn.className = "btn-primary btn-sm";
+      nextBtn.className = "btn-primary btn-sm whitespace-nowrap shrink-0";
       nextBtn.textContent = nextLabel;
       nextBtn.addEventListener("click", onNext);
       acts.appendChild(nextBtn);
@@ -631,6 +710,26 @@ export class LearnController {
 
     box.append(topRow, track);
     return box;
+  }
+
+  private pickPracticeRegionKeys(topic: LearnTopic, limit = 12): string[] {
+    if (topic === "us") {
+      return shuffleArr(Object.keys(US_STATE_BY_ID)).slice(0, limit);
+    }
+    if (topic === "ac") {
+      return shuffleArr(Object.keys(AC_CODE_TO_STATE)).slice(0, limit);
+    }
+    const mode = this.cb.getListMode();
+    const pool = getActiveCountries(mode)
+      .filter((c) => {
+        if (c.region !== this.currentRegion) return false;
+        if (isFactTopic(topic) && topic !== "cap" && topic !== "sub" && !COUNTRY_FACTS[c.code]) {
+          return false;
+        }
+        return true;
+      })
+      .map((c) => c.code);
+    return shuffleArr(pool).slice(0, limit);
   }
 
   private buildGroupByRow(lang: Lang): HTMLDivElement {
@@ -663,20 +762,50 @@ export class LearnController {
 
   private buildStudyModeToggle(lang: Lang): HTMLDivElement {
     const seg = document.createElement("div");
-    seg.className = "flex gap-1.5";
+    seg.className = "flex flex-wrap gap-1.5";
     (
       [
         ["explore", t("learnModeExplore", lang)],
         ["flashcards", t("learnModeFlashcards", lang)],
-      ] as ["explore" | "flashcards", string][]
+        ["match", t("learnModeMatch", lang)],
+        ["blitz", t("learnModeBlitz", lang)],
+        ["scramble", t("learnModeScramble", lang)],
+      ] as [StudyMode, string][]
     ).forEach(([val, label]) => {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = this.studyMode === val ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.className = `${this.studyMode === val ? "btn-primary btn-sm" : "btn-secondary btn-sm"} whitespace-nowrap shrink-0`;
       b.textContent = label;
       b.addEventListener("click", () => {
         if (this.studyMode !== val) {
           this.studyMode = val;
+          this.deckState = null;
+          this.render();
+        }
+      });
+      seg.appendChild(b);
+    });
+    return seg;
+  }
+
+  private buildPracticeModeToggle(lang: Lang): HTMLDivElement {
+    const seg = document.createElement("div");
+    seg.className = "flex flex-wrap gap-1.5";
+    (
+      [
+        ["flashcards", t("learnModeFlashcards", lang)],
+        ["match", t("learnModeMatch", lang)],
+        ["blitz", t("learnModeBlitz", lang)],
+        ["scramble", t("learnModeScramble", lang)],
+      ] as [PracticeMode, string][]
+    ).forEach(([val, label]) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `${this.practiceMode === val ? "btn-primary btn-sm" : "btn-secondary btn-sm"} whitespace-nowrap shrink-0`;
+      b.textContent = label;
+      b.addEventListener("click", () => {
+        if (this.practiceMode !== val) {
+          this.practiceMode = val;
           this.deckState = null;
           this.render();
         }
@@ -1228,6 +1357,1320 @@ export class LearnController {
     renderDeckBody();
   }
 
+  private buildPracticeItems(keys: string[], topic: LearnTopic, lang: Lang): PracticeItem[] {
+    const out: PracticeItem[] = [];
+    if (topic === "us") {
+      for (const id of keys) {
+        const st = US_STATE_BY_ID[id];
+        if (!st) continue;
+        const stName = lang === "ja" ? st.ja : st.name;
+        const cap = lang === "ja" ? st.capJa : st.capEn;
+        out.push({
+          key: id,
+          badgeText: st.id,
+          usStateId: st.id,
+          promptText: stName,
+          promptSub: `${st.id} · ${lang === "ja" ? st.name : st.ja}`,
+          answerText: cap,
+          answerSub: lang === "ja" ? st.capEn : st.capJa,
+          matchLeftLabel: `${stName} (${st.id})`,
+          matchRightLabel: cap,
+          matchKey: cap,
+          scrambleTarget: cap,
+          scramblePrompt: stName,
+          scrambleSub: st.id,
+          tip: lang === "ja" ? st.tipJa : st.tipEn,
+        });
+      }
+      return out;
+    }
+
+    if (topic === "ac") {
+      for (const code of keys) {
+        const st = AC_CODE_TO_STATE[code];
+        if (!st) continue;
+        const stName = lang === "ja" ? st.ja : st.name;
+        const note = AC_NOTES[code] || "";
+        const stFull = `${stName} (${st.id})`;
+        out.push({
+          key: code,
+          usStateId: st.id,
+          promptText: code,
+          promptSub: note || t("acTitle", lang),
+          answerText: stFull,
+          answerSub: note || (lang === "ja" ? st.name : st.ja),
+          matchLeftLabel: code,
+          matchRightLabel: stFull,
+          matchKey: st.id,
+          scrambleTarget: stName,
+          scramblePrompt: code,
+          scrambleSub: note || t("acTitle", lang),
+          tip: lang === "ja" ? st.tipJa : st.tipEn,
+        });
+      }
+      return out;
+    }
+
+    for (const code of keys) {
+      const c = COUNTRY_BY_CODE[code];
+      if (!c) continue;
+      const f = COUNTRY_FACTS[code];
+      if (isFactTopic(topic) && topic !== "cap" && topic !== "sub" && !f) continue;
+
+      const cName = countryDisplayName(c, lang);
+      const otherName = lang === "ja" ? c.name : c.ja;
+      const cap = lang === "ja" ? c.capJa : c.capEn;
+      const subReg = subRegionDisplayName(c.subRegion, lang);
+      const tip = countryTip(c, lang);
+
+      if (topic === "flag") {
+        out.push({
+          key: code,
+          flagCode: code,
+          flagName: c.name,
+          promptText: regionDisplayName(c.region, lang),
+          promptSub: subReg,
+          answerText: cName,
+          answerSub: otherName,
+          matchLeftLabel: "",
+          matchRightLabel: cName,
+          matchKey: code,
+          scrambleTarget: cName,
+          scramblePrompt: regionDisplayName(c.region, lang),
+          scrambleSub: subReg,
+          tip,
+        });
+      } else if (topic === "map") {
+        out.push({
+          key: code,
+          flagCode: code,
+          flagName: c.name,
+          promptText: cName,
+          promptSub: subReg,
+          answerText: cap,
+          answerSub: otherName,
+          matchLeftLabel: cName,
+          matchRightLabel: cap,
+          matchKey: cap,
+          scrambleTarget: cName,
+          scramblePrompt: `${cap} · ${subReg}`,
+          scrambleSub: regionDisplayName(c.region, lang),
+          scrambleHideFlag: true,
+          tip,
+        });
+      } else if (topic === "cap") {
+        out.push({
+          key: code,
+          flagCode: code,
+          flagName: c.name,
+          promptText: cName,
+          promptSub: regionDisplayName(c.region, lang),
+          answerText: cap,
+          answerSub: lang === "ja" ? c.capEn : c.capJa,
+          matchLeftLabel: cName,
+          matchRightLabel: cap,
+          matchKey: cap,
+          scrambleTarget: cap,
+          scramblePrompt: cName,
+          scrambleSub: regionDisplayName(c.region, lang),
+          tip,
+        });
+      } else if (topic === "curr" && f) {
+        const currName = lang === "ja" ? f.currencyJa : f.currencyEn;
+        const currLabel = `${currName} (${f.currencySymbol})`;
+        out.push({
+          key: code,
+          flagCode: code,
+          flagName: c.name,
+          promptText: cName,
+          promptSub: otherName,
+          answerText: currLabel,
+          answerSub: `ISO: ${f.currencyCode}`,
+          matchLeftLabel: cName,
+          matchRightLabel: currLabel,
+          matchKey: `${f.currencyCode}:${f.currencyEn}`,
+          scrambleTarget: currName,
+          scramblePrompt: cName,
+          scrambleSub: `${f.currencyCode} · ${f.currencySymbol}`,
+          tip,
+        });
+      } else if (topic === "dial" && f) {
+        const digits = f.dialCode.replace(/[^0-9]/g, "");
+        out.push({
+          key: code,
+          flagCode: code,
+          flagName: c.name,
+          promptText: cName,
+          promptSub: regionDisplayName(c.region, lang),
+          answerText: f.dialCode,
+          answerSub: subReg,
+          matchLeftLabel: cName,
+          matchRightLabel: f.dialCode,
+          matchKey: f.dialCode,
+          scrambleTarget: digits || f.dialCode,
+          scramblePrompt: cName,
+          scrambleSub: t("learnTopicDial", lang),
+          scrambleDigitBank: true,
+          tip,
+        });
+      } else if (topic === "lang" && f) {
+        const langsTxt = lang === "ja" ? f.langsJa : f.langsEn;
+        const primaryLang = langsTxt.split(/[、,/]/)[0].trim() || langsTxt;
+        out.push({
+          key: code,
+          flagCode: code,
+          flagName: c.name,
+          promptText: cName,
+          promptSub: regionDisplayName(c.region, lang),
+          answerText: langsTxt,
+          answerSub: subReg,
+          matchLeftLabel: cName,
+          matchRightLabel: langsTxt,
+          matchKey: langsTxt,
+          scrambleTarget: primaryLang,
+          scramblePrompt: cName,
+          scrambleSub: regionDisplayName(c.region, lang),
+          tip,
+        });
+      } else if (topic === "tld" && f) {
+        out.push({
+          key: code,
+          flagCode: code,
+          flagName: c.name,
+          promptText: cName,
+          promptSub: regionDisplayName(c.region, lang),
+          answerText: f.tld,
+          answerSub: subReg,
+          matchLeftLabel: cName,
+          matchRightLabel: f.tld,
+          matchKey: f.tld,
+          scrambleTarget: f.tld.replace(/^\./, ""),
+          scramblePrompt: cName,
+          scrambleSub: t("learnTopicTld", lang),
+          tip,
+        });
+      } else if (topic === "drive" && f) {
+        const sideLabel = f.driveSide === "L" ? t("driveLeft", lang) : t("driveRight", lang);
+        out.push({
+          key: code,
+          flagCode: code,
+          flagName: c.name,
+          promptText: cName,
+          promptSub: regionDisplayName(c.region, lang),
+          answerText: sideLabel,
+          answerSub: subReg,
+          matchLeftLabel: cName,
+          matchRightLabel: sideLabel,
+          matchKey: f.driveSide,
+          matchAltRightLabel: cap,
+          matchAltKey: cap,
+          scrambleTarget: cName,
+          scramblePrompt: `${sideLabel} · ${cap}`,
+          scrambleSub: regionDisplayName(c.region, lang),
+          scrambleHideFlag: true,
+          tip,
+        });
+      } else if (topic === "sub") {
+        out.push({
+          key: code,
+          flagCode: code,
+          flagName: c.name,
+          promptText: cName,
+          promptSub: regionDisplayName(c.region, lang),
+          answerText: subReg,
+          answerSub: regionDisplayName(c.region, lang),
+          matchLeftLabel: cName,
+          matchRightLabel: subReg,
+          matchKey: c.subRegion,
+          matchAltRightLabel: cap,
+          matchAltKey: cap,
+          scrambleTarget: cName,
+          scramblePrompt: subReg,
+          scrambleSub: `${t("atlasFactCapital", lang)}: ${cap}`,
+          scrambleHideFlag: true,
+          tip,
+        });
+      }
+    }
+    return out;
+  }
+
+  private buildPracticeDistractors(topic: LearnTopic, lang: Lang): PracticeDistractor[] {
+    const out: PracticeDistractor[] = [];
+    const seen = new Set<string>();
+    const add = (text: string, matchKey: string) => {
+      if (!text || seen.has(matchKey)) return;
+      seen.add(matchKey);
+      out.push({ text, matchKey });
+    };
+
+    if (topic === "us") {
+      for (const st of Object.values(US_STATE_BY_ID)) {
+        const cap = lang === "ja" ? st.capJa : st.capEn;
+        add(cap, cap);
+      }
+      return out;
+    }
+    if (topic === "ac") {
+      for (const st of Object.values(AC_STATE_BY_ID)) {
+        add(`${lang === "ja" ? st.ja : st.name} (${st.id})`, st.id);
+      }
+      return out;
+    }
+
+    const active = getActiveCountries(this.cb.getListMode());
+    for (const c of active) {
+      const f = COUNTRY_FACTS[c.code];
+      if (topic === "flag") {
+        add(countryDisplayName(c, lang), c.code);
+      } else if (topic === "map" || topic === "cap") {
+        const cap = lang === "ja" ? c.capJa : c.capEn;
+        add(cap, cap);
+      } else if (topic === "curr" && f) {
+        add(
+          `${lang === "ja" ? f.currencyJa : f.currencyEn} (${f.currencySymbol})`,
+          `${f.currencyCode}:${f.currencyEn}`
+        );
+      } else if (topic === "dial" && f) {
+        add(f.dialCode, f.dialCode);
+      } else if (topic === "lang" && f) {
+        const lTxt = lang === "ja" ? f.langsJa : f.langsEn;
+        add(lTxt, lTxt);
+      } else if (topic === "tld" && f) {
+        add(f.tld, f.tld);
+      } else if (topic === "drive" && f) {
+        add(f.driveSide === "L" ? t("driveLeft", lang) : t("driveRight", lang), f.driveSide);
+      } else if (topic === "sub") {
+        add(subRegionDisplayName(c.subRegion, lang), c.subRegion);
+      }
+    }
+    return out;
+  }
+
+  private renderPracticeToolHost(
+    mode: "match" | "blitz" | "scramble",
+    topic: LearnTopic,
+    items: PracticeItem[],
+    lang: Lang,
+    onTakeTest?: () => void
+  ): void {
+    this.stopPracticeRuntime();
+    if (items.length === 0) return;
+
+    const host = document.createElement("div");
+    host.className = "space-y-4 mb-4";
+    this.root.appendChild(host);
+
+    if (mode === "match") {
+      this.renderMatchPractice(host, topic, items, lang, onTakeTest);
+    } else if (mode === "blitz") {
+      this.renderBlitzPractice(host, topic, items, lang, onTakeTest);
+    } else {
+      this.renderScramblePractice(host, items, lang, onTakeTest);
+    }
+  }
+
+  private renderMatchPractice(
+    host: HTMLElement,
+    topic: LearnTopic,
+    allItems: PracticeItem[],
+    lang: Lang,
+    onTakeTest?: () => void
+  ): void {
+    const ROUND_SIZE = 6;
+    let pool = shuffleArr(allItems);
+    const buildRounds = (list: PracticeItem[]) => {
+      const out: PracticeItem[][] = [];
+      for (let i = 0; i < list.length; i += ROUND_SIZE) {
+        out.push(list.slice(i, i + ROUND_SIZE));
+      }
+      return out.length > 0 ? out : [list];
+    };
+    let rounds = buildRounds(pool);
+    let roundIdx = 0;
+    let selectedLeftKey: string | null = null;
+    let selectedRightKey: string | null = null;
+    let matchedLeft = new Set<string>();
+    let matchedRight = new Set<string>();
+    let wrongKeys: [string, string] | null = null;
+    let mistakes = 0;
+    let startedAt = performance.now();
+    let elapsedTotalMs = 0;
+    let rightOrder: PracticeItem[] = [];
+    let useAltRight = false;
+
+    const initRound = () => {
+      const roundItems = rounds[roundIdx] || [];
+      const distinctMatchKeys = new Set(roundItems.map((it) => it.matchKey));
+      useAltRight =
+        distinctMatchKeys.size < 2 && roundItems.every((it) => Boolean(it.matchAltKey));
+      matchedLeft = new Set<string>();
+      matchedRight = new Set<string>();
+      selectedLeftKey = null;
+      selectedRightKey = null;
+      wrongKeys = null;
+      rightOrder = shuffleArr(roundItems);
+    };
+
+    initRound();
+
+    const getMatchKey = (it: PracticeItem) =>
+      useAltRight && it.matchAltKey ? it.matchAltKey : it.matchKey;
+    const getRightLabel = (it: PracticeItem) =>
+      useAltRight && it.matchAltRightLabel ? it.matchAltRightLabel : it.matchRightLabel;
+
+    let statsEl: HTMLElement | null = null;
+    const updateTimerText = () => {
+      if (!host.isConnected) {
+        this.stopPracticeRuntime();
+        return;
+      }
+      const roundItems = rounds[roundIdx] || [];
+      const curMs = elapsedTotalMs + (startedAt > 0 ? performance.now() - startedAt : 0);
+      if (statsEl) {
+        statsEl.textContent = t("learnMatchStats", lang, {
+          round: roundIdx + 1,
+          rounds: rounds.length,
+          done: matchedLeft.size,
+          total: roundItems.length,
+          mistakes,
+          time: formatElapsedTenths(curMs),
+        });
+      }
+    };
+
+    this.practiceTimerId = window.setInterval(updateTimerText, 100);
+
+    const draw = () => {
+      host.replaceChildren();
+      const roundItems = rounds[roundIdx] || [];
+      const roundComplete = roundItems.length > 0 && matchedLeft.size === roundItems.length;
+      const allComplete = roundComplete && roundIdx >= rounds.length - 1;
+
+      const bar = document.createElement("div");
+      bar.className = "glass-panel space-y-2.5";
+      const topRow = document.createElement("div");
+      topRow.className = "flex flex-wrap items-center justify-between gap-2";
+
+      statsEl = document.createElement("span");
+      statsEl.className = "text-xs font-semibold text-[var(--muted)] tabular-nums";
+      updateTimerText();
+
+      const resetBtn = document.createElement("button");
+      resetBtn.type = "button";
+      resetBtn.className = "btn-secondary btn-sm whitespace-nowrap shrink-0";
+      resetBtn.textContent = t("learnFlashRestart", lang);
+      resetBtn.addEventListener("click", () => {
+        pool = shuffleArr(allItems);
+        rounds = buildRounds(pool);
+        roundIdx = 0;
+        mistakes = 0;
+        elapsedTotalMs = 0;
+        startedAt = performance.now();
+        if (this.practiceTimerId === null) {
+          this.practiceTimerId = window.setInterval(updateTimerText, 100);
+        }
+        initRound();
+        draw();
+      });
+      topRow.append(statsEl, resetBtn);
+
+      const progTrack = document.createElement("div");
+      progTrack.className = "progress-track";
+      const progFill = document.createElement("div");
+      progFill.className = `progress-fill ${allComplete ? "gold" : ""}`;
+      const doneTotal =
+        rounds.slice(0, roundIdx).reduce((sum, r) => sum + r.length, 0) + matchedLeft.size;
+      const pct = pool.length > 0 ? Math.round((doneTotal / pool.length) * 100) : 0;
+      progFill.style.width = `${pct}%`;
+      progTrack.appendChild(progFill);
+
+      bar.append(topRow, progTrack);
+      host.appendChild(bar);
+
+      if (allComplete) {
+        this.stopPracticeRuntime();
+        const doneBox = document.createElement("div");
+        doneBox.className = "glass-panel text-center space-y-3 py-6";
+        const dh = document.createElement("h2");
+        dh.className = "m-0 text-xl text-[var(--good)]";
+        dh.textContent = t("learnMatchDoneTitle", lang);
+        const dp = document.createElement("p");
+        dp.className = "text-sm text-[var(--muted)] m-0 tabular-nums";
+        dp.textContent = t("learnMatchDoneDesc", lang, {
+          total: pool.length,
+          time: formatElapsedTenths(elapsedTotalMs),
+          mistakes,
+        });
+        const dActs = document.createElement("div");
+        dActs.className = "flex flex-wrap justify-center gap-2 pt-1";
+        const againBtn = document.createElement("button");
+        againBtn.type = "button";
+        againBtn.className = "btn-secondary";
+        againBtn.textContent = t("learnFlashRestart", lang);
+        againBtn.addEventListener("click", () => resetBtn.click());
+        dActs.appendChild(againBtn);
+        if (onTakeTest) {
+          const tBtn = document.createElement("button");
+          tBtn.type = "button";
+          tBtn.className = "btn-primary";
+          tBtn.textContent = t("capTestBtn", lang);
+          tBtn.addEventListener("click", onTakeTest);
+          dActs.appendChild(tBtn);
+        }
+        doneBox.append(dh, dp, dActs);
+        host.appendChild(doneBox);
+        return;
+      }
+
+      if (roundComplete) {
+        const nextRoundBox = document.createElement("div");
+        nextRoundBox.className = "glass-panel text-center space-y-3 py-5";
+        const nh = document.createElement("div");
+        nh.className = "font-bold text-lg text-[var(--good)]";
+        nh.textContent = `✓ ${roundIdx + 1}/${rounds.length}`;
+        const nBtn = document.createElement("button");
+        nBtn.type = "button";
+        nBtn.className = "btn-primary";
+        nBtn.textContent = t("learnMatchNextRound", lang);
+        nBtn.addEventListener("click", () => {
+          roundIdx++;
+          startedAt = performance.now();
+          initRound();
+          draw();
+        });
+        nextRoundBox.append(nh, nBtn);
+        host.appendChild(nextRoundBox);
+        return;
+      }
+
+      const hintBar = document.createElement("div");
+      hintBar.className = `text-xs font-semibold ${wrongKeys ? "text-[var(--bad)]" : "text-[var(--muted)]"}`;
+      hintBar.textContent = wrongKeys ? `✗ ${t("learnMatchWrong", lang)}` : t("learnMatchHint", lang);
+      host.appendChild(hintBar);
+
+      const cols = document.createElement("div");
+      cols.className = "grid grid-cols-1 sm:grid-cols-2 gap-3";
+      const leftCol = document.createElement("div");
+      leftCol.className = "space-y-2";
+      const rightCol = document.createElement("div");
+      rightCol.className = "space-y-2";
+
+      const checkPair = () => {
+        if (!selectedLeftKey || !selectedRightKey) return;
+        const lItem = roundItems.find((i) => i.key === selectedLeftKey);
+        const rItem = rightOrder.find((i) => i.key === selectedRightKey);
+        if (!lItem || !rItem) return;
+
+        if (getMatchKey(lItem) === getMatchKey(rItem)) {
+          matchedLeft.add(lItem.key);
+          matchedRight.add(rItem.key);
+          selectedLeftKey = null;
+          selectedRightKey = null;
+          wrongKeys = null;
+          if (matchedLeft.size === roundItems.length && startedAt > 0) {
+            elapsedTotalMs += performance.now() - startedAt;
+            startedAt = 0;
+          }
+          draw();
+        } else {
+          mistakes++;
+          wrongKeys = [lItem.key, rItem.key];
+          selectedLeftKey = null;
+          selectedRightKey = null;
+          draw();
+          window.setTimeout(() => {
+            if (!host.isConnected) return;
+            wrongKeys = null;
+            draw();
+          }, 420);
+        }
+      };
+
+      for (const it of roundItems) {
+        const isMatched = matchedLeft.has(it.key);
+        const isSel = selectedLeftKey === it.key;
+        const isWrong = wrongKeys?.[0] === it.key;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.disabled = isMatched;
+        btn.className = `match-card ${isMatched ? "is-matched" : ""} ${isSel ? "is-selected" : ""} ${isWrong ? "is-wrong" : ""}`;
+        if (topic === "flag" && it.flagCode) {
+          btn.className += " justify-center";
+          btn.appendChild(renderFlagImgOrEmoji(it.flagCode, it.flagName || "", "flag-thumb"));
+        } else {
+          if (it.flagCode) {
+            btn.appendChild(renderFlagImgOrEmoji(it.flagCode, it.flagName || "", "flag-thumb"));
+          } else if (it.badgeText) {
+            const chip = document.createElement("span");
+            chip.className = "code-chip";
+            chip.textContent = it.badgeText;
+            btn.appendChild(chip);
+          }
+          const lbl = document.createElement("span");
+          lbl.textContent = isMatched ? `✓ ${it.matchLeftLabel}` : it.matchLeftLabel;
+          btn.appendChild(lbl);
+        }
+        btn.addEventListener("click", () => {
+          if (isMatched) return;
+          wrongKeys = null;
+          selectedLeftKey = selectedLeftKey === it.key ? null : it.key;
+          if (selectedLeftKey && selectedRightKey) checkPair();
+          else draw();
+        });
+        leftCol.appendChild(btn);
+      }
+
+      for (const it of rightOrder) {
+        const isMatched = matchedRight.has(it.key);
+        const isSel = selectedRightKey === it.key;
+        const isWrong = wrongKeys?.[1] === it.key;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.disabled = isMatched;
+        btn.className = `match-card ${isMatched ? "is-matched" : ""} ${isSel ? "is-selected" : ""} ${isWrong ? "is-wrong" : ""}`;
+        const lbl = document.createElement("span");
+        lbl.textContent = isMatched ? `✓ ${getRightLabel(it)}` : getRightLabel(it);
+        btn.appendChild(lbl);
+        btn.addEventListener("click", () => {
+          if (isMatched) return;
+          wrongKeys = null;
+          selectedRightKey = selectedRightKey === it.key ? null : it.key;
+          if (selectedLeftKey && selectedRightKey) checkPair();
+          else draw();
+        });
+        rightCol.appendChild(btn);
+      }
+
+      cols.append(leftCol, rightCol);
+      host.appendChild(cols);
+    };
+
+    draw();
+  }
+
+  private renderBlitzPractice(
+    host: HTMLElement,
+    topic: LearnTopic,
+    allItems: PracticeItem[],
+    lang: Lang,
+    onTakeTest?: () => void
+  ): void {
+    const globalDistractors = this.buildPracticeDistractors(topic, lang);
+    let deck = shuffleArr(allItems);
+    let idx = 0;
+    let streak = 0;
+    let bestStreak = 0;
+    let correctCount = 0;
+    let missedItems: PracticeItem[] = [];
+    let chosenKey: string | null = null;
+    let currentOpts: PracticeDistractor[] = [];
+    let startedAt = performance.now();
+    let finalTimeMs = 0;
+
+    const buildOpts = (cur: PracticeItem): PracticeDistractor[] => {
+      if (topic === "drive") {
+        const opts: PracticeDistractor[] = [
+          { text: t("driveLeft", lang), matchKey: "L" },
+          { text: t("driveRight", lang), matchKey: "R" },
+        ];
+        return cur.matchKey === "R" ? [opts[1], opts[0]] : opts;
+      }
+      const seen = new Set<string>([cur.matchKey]);
+      const dist: PracticeDistractor[] = [];
+      for (const it of shuffleArr(allItems)) {
+        if (!seen.has(it.matchKey)) {
+          seen.add(it.matchKey);
+          dist.push({ text: it.answerText, matchKey: it.matchKey });
+          if (dist.length >= 3) break;
+        }
+      }
+      if (dist.length < 3) {
+        for (const g of shuffleArr(globalDistractors)) {
+          if (!seen.has(g.matchKey)) {
+            seen.add(g.matchKey);
+            dist.push(g);
+            if (dist.length >= 3) break;
+          }
+        }
+      }
+      return shuffleArr([{ text: cur.answerText, matchKey: cur.matchKey }, ...dist]);
+    };
+
+    if (deck.length > 0) currentOpts = buildOpts(deck[0]);
+
+    let statsEl: HTMLElement | null = null;
+    const updateTimer = () => {
+      if (!host.isConnected) {
+        this.stopPracticeRuntime();
+        return;
+      }
+      if (statsEl && idx < deck.length) {
+        statsEl.textContent = t("learnBlitzStats", lang, {
+          idx: idx + 1,
+          total: deck.length,
+          streak,
+          ok: correctCount,
+          time: formatElapsedTenths(performance.now() - startedAt),
+        });
+      }
+    };
+    this.practiceTimerId = window.setInterval(updateTimer, 100);
+
+    const draw = () => {
+      host.replaceChildren();
+      const finished = idx >= deck.length;
+
+      const bar = document.createElement("div");
+      bar.className = "glass-panel space-y-2.5";
+      const topRow = document.createElement("div");
+      topRow.className = "flex flex-wrap items-center justify-between gap-2";
+      statsEl = document.createElement("span");
+      statsEl.className = "text-xs font-semibold text-[var(--muted)] tabular-nums";
+      if (finished) {
+        statsEl.textContent = `${deck.length}/${deck.length} · ${formatElapsedTenths(finalTimeMs)}`;
+      } else {
+        updateTimer();
+      }
+      const restartBtn = document.createElement("button");
+      restartBtn.type = "button";
+      restartBtn.className = "btn-secondary btn-sm whitespace-nowrap shrink-0";
+      restartBtn.textContent = t("learnFlashRestart", lang);
+      restartBtn.addEventListener("click", () => {
+        deck = shuffleArr(allItems);
+        idx = 0;
+        streak = 0;
+        bestStreak = 0;
+        correctCount = 0;
+        missedItems = [];
+        chosenKey = null;
+        startedAt = performance.now();
+        currentOpts = buildOpts(deck[0]);
+        if (this.practiceTimerId === null) {
+          this.practiceTimerId = window.setInterval(updateTimer, 100);
+        }
+        draw();
+      });
+      topRow.append(statsEl, restartBtn);
+
+      const progTrack = document.createElement("div");
+      progTrack.className = "progress-track";
+      const progFill = document.createElement("div");
+      progFill.className = `progress-fill ${finished ? "gold" : ""}`;
+      const pctDone = deck.length > 0 ? Math.round((idx / deck.length) * 100) : 0;
+      progFill.style.width = `${pctDone}%`;
+      progTrack.appendChild(progFill);
+
+      bar.append(topRow, progTrack);
+      host.appendChild(bar);
+
+      if (finished) {
+        this.stopPracticeRuntime();
+        const doneBox = document.createElement("div");
+        doneBox.className = "glass-panel text-center space-y-3 py-6";
+        const pct = deck.length > 0 ? Math.round((correctCount / deck.length) * 100) : 100;
+        const dh = document.createElement("h2");
+        dh.className = `m-0 text-xl ${pct >= 80 ? "text-[var(--good)]" : ""}`;
+        dh.textContent = t("learnBlitzDoneTitle", lang);
+        const dp = document.createElement("p");
+        dp.className = "text-sm text-[var(--muted)] m-0 tabular-nums";
+        dp.textContent = t("learnBlitzDoneDesc", lang, {
+          ok: correctCount,
+          total: deck.length,
+          pct,
+          time: formatElapsedTenths(finalTimeMs),
+          streak: bestStreak,
+        });
+        const dActs = document.createElement("div");
+        dActs.className = "flex flex-wrap justify-center gap-2 pt-1";
+        if (missedItems.length > 0) {
+          const mBtn = document.createElement("button");
+          mBtn.type = "button";
+          mBtn.className = "btn-secondary";
+          mBtn.textContent = t("learnBlitzDrillMisses", lang, { n: missedItems.length });
+          mBtn.addEventListener("click", () => {
+            deck = shuffleArr(missedItems);
+            idx = 0;
+            streak = 0;
+            bestStreak = 0;
+            correctCount = 0;
+            missedItems = [];
+            chosenKey = null;
+            startedAt = performance.now();
+            currentOpts = buildOpts(deck[0]);
+            this.practiceTimerId = window.setInterval(updateTimer, 100);
+            draw();
+          });
+          dActs.appendChild(mBtn);
+        }
+        const againBtn = document.createElement("button");
+        againBtn.type = "button";
+        againBtn.className = "btn-secondary";
+        againBtn.textContent = t("learnFlashRestart", lang);
+        againBtn.addEventListener("click", () => restartBtn.click());
+        dActs.appendChild(againBtn);
+        if (onTakeTest) {
+          const tBtn = document.createElement("button");
+          tBtn.type = "button";
+          tBtn.className = "btn-primary";
+          tBtn.textContent = t("capTestBtn", lang);
+          tBtn.addEventListener("click", onTakeTest);
+          dActs.appendChild(tBtn);
+        }
+        doneBox.append(dh, dp, dActs);
+        host.appendChild(doneBox);
+        return;
+      }
+
+      const cur = deck[idx];
+      const stage = document.createElement("div");
+      stage.className = "glass-panel space-y-4";
+
+      const qHead = document.createElement("div");
+      qHead.className = "flex flex-col items-center text-center gap-2";
+      if (cur.flagCode && topic !== "map") {
+        qHead.appendChild(
+          renderFlagImgOrEmoji(
+            cur.flagCode,
+            cur.flagName || "",
+            topic === "flag" ? "flag-img-lg" : "flag-thumb"
+          )
+        );
+      } else if (cur.badgeText) {
+        const chip = document.createElement("span");
+        chip.className = "code-chip";
+        chip.textContent = cur.badgeText;
+        qHead.appendChild(chip);
+      }
+      const qTitle = document.createElement("div");
+      qTitle.className = topic === "ac" ? "score-hero m-0" : "text-2xl font-bold";
+      qTitle.style.fontFamily = "var(--font-disp)";
+      qTitle.textContent = cur.promptText;
+      qHead.appendChild(qTitle);
+      if (cur.promptSub) {
+        const qSub = document.createElement("div");
+        qSub.className = "text-xs text-[var(--muted)]";
+        qSub.textContent = cur.promptSub;
+        qHead.appendChild(qSub);
+      }
+      stage.appendChild(qHead);
+
+      const optsGrid = document.createElement("div");
+      optsGrid.className = "grid grid-cols-1 sm:grid-cols-2 gap-2.5";
+      const pickOption = (opt: PracticeDistractor) => {
+        if (chosenKey !== null) return;
+        chosenKey = opt.matchKey;
+        if (opt.matchKey === cur.matchKey) {
+          correctCount++;
+          streak++;
+          if (streak > bestStreak) bestStreak = streak;
+        } else {
+          streak = 0;
+          missedItems.push(cur);
+        }
+        draw();
+      };
+
+      currentOpts.forEach((opt, optIdx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.disabled = chosenKey !== null;
+        let cls = "mc-btn";
+        let prefix = `${optIdx + 1}. `;
+        if (chosenKey !== null) {
+          if (opt.matchKey === cur.matchKey) {
+            cls += " is-right";
+            prefix = "✓ ";
+          } else if (opt.matchKey === chosenKey) {
+            cls += " is-wrong";
+            prefix = "✗ ";
+          }
+        }
+        btn.className = cls;
+        btn.textContent = `${prefix}${opt.text}`;
+        btn.addEventListener("click", () => pickOption(opt));
+        optsGrid.appendChild(btn);
+      });
+      stage.appendChild(optsGrid);
+
+      const advance = () => {
+        idx++;
+        chosenKey = null;
+        if (idx >= deck.length) {
+          finalTimeMs = performance.now() - startedAt;
+        } else {
+          currentOpts = buildOpts(deck[idx]);
+        }
+        draw();
+      };
+
+      if (chosenKey !== null) {
+        const ok = chosenKey === cur.matchKey;
+        const fbRow = document.createElement("div");
+        fbRow.className =
+          "pt-3 border-t border-[var(--line)] flex flex-wrap items-center justify-between gap-3";
+        const fbText = document.createElement("div");
+        fbText.className = "space-y-0.5";
+        const verdict = document.createElement("div");
+        verdict.className = `font-bold text-sm ${ok ? "text-[var(--good)]" : "text-[var(--bad)]"}`;
+        verdict.textContent = ok ? `✓ ${cur.answerText}` : `✗ ${cur.answerText}`;
+        fbText.appendChild(verdict);
+        if (cur.tip) {
+          const tipP = document.createElement("div");
+          tipP.className = "text-xs text-[var(--muted)]";
+          tipP.textContent = cur.tip;
+          fbText.appendChild(tipP);
+        }
+        const nextBtn = document.createElement("button");
+        nextBtn.type = "button";
+        nextBtn.className = "btn-primary btn-sm whitespace-nowrap shrink-0";
+        nextBtn.textContent = t("learnBlitzNext", lang);
+        nextBtn.addEventListener("click", advance);
+        fbRow.append(fbText, nextBtn);
+        stage.appendChild(fbRow);
+      } else {
+        const hintP = document.createElement("div");
+        hintP.className = "text-center text-xs text-[var(--muted)]";
+        hintP.textContent = t("learnBlitzHint", lang);
+        stage.appendChild(hintP);
+      }
+
+      host.appendChild(stage);
+
+      if (this.practiceKeyHandler) {
+        window.removeEventListener("keydown", this.practiceKeyHandler);
+      }
+      this.practiceKeyHandler = (e: KeyboardEvent) => {
+        if (!host.isConnected) {
+          this.stopPracticeRuntime();
+          return;
+        }
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+        if (chosenKey === null) {
+          const num = Number(e.key);
+          if (num >= 1 && num <= currentOpts.length) {
+            e.preventDefault();
+            pickOption(currentOpts[num - 1]);
+          }
+        } else if (e.key === "Enter" || e.code === "Space" || e.key === " ") {
+          e.preventDefault();
+          advance();
+        }
+      };
+      window.addEventListener("keydown", this.practiceKeyHandler);
+    };
+
+    draw();
+  }
+
+  private renderScramblePractice(
+    host: HTMLElement,
+    allItems: PracticeItem[],
+    lang: Lang,
+    onTakeTest?: () => void
+  ): void {
+    interface Tile {
+      id: number;
+      ch: string;
+      used: boolean;
+    }
+    interface Slot {
+      expected: string;
+      isSep: boolean;
+      tileId: number | null;
+      ch: string | null;
+    }
+
+    let deck = shuffleArr(allItems);
+    let idx = 0;
+    let solvedCount = 0;
+    let hintCount = 0;
+    let slots: Slot[] = [];
+    let tiles: Tile[] = [];
+    let status: "playing" | "wrong" | "solved" | "skipped" = "playing";
+
+    const setupWord = (item: PracticeItem) => {
+      const chars = Array.from(item.scrambleTarget);
+      const isSepChar = (ch: string) => /^[\s.\-'()・,&/]$/.test(ch);
+      const editableChars: string[] = [];
+      slots = chars.map((ch) => {
+        const sep = isSepChar(ch);
+        if (!sep) editableChars.push(ch);
+        return {
+          expected: ch,
+          isSep: sep,
+          tileId: null,
+          ch: sep ? ch : null,
+        };
+      });
+      if (editableChars.length === 0) {
+        slots = chars.map((ch) => {
+          editableChars.push(ch);
+          return { expected: ch, isSep: false, tileId: null, ch: null };
+        });
+      }
+
+      const bankChars = [...editableChars];
+      if (item.scrambleDigitBank && bankChars.length < 5) {
+        const decoys = shuffleArr(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]).slice(0, 4);
+        bankChars.push(...decoys);
+      } else if (!item.scrambleDigitBank && bankChars.length < 4 && /^[a-zA-Z]+$/.test(editableChars.join(""))) {
+        const decoys = shuffleArr(["a", "e", "i", "o", "r", "s", "t", "n"]).slice(0, 3);
+        bankChars.push(...decoys);
+      }
+      tiles = shuffleArr(bankChars).map((ch, i) => ({
+        id: i,
+        ch,
+        used: false,
+      }));
+      status = "playing";
+    };
+
+    if (deck.length > 0) setupWord(deck[0]);
+
+    const norm = (s: string) => s.toLocaleLowerCase("en-US");
+
+    const draw = () => {
+      host.replaceChildren();
+      const finished = idx >= deck.length;
+
+      const bar = document.createElement("div");
+      bar.className = "glass-panel space-y-2.5";
+      const topRow = document.createElement("div");
+      topRow.className = "flex flex-wrap items-center justify-between gap-2";
+      const statsEl = document.createElement("span");
+      statsEl.className = "text-xs font-semibold text-[var(--muted)] tabular-nums";
+      statsEl.textContent = t("learnScrambleStats", lang, {
+        idx: Math.min(idx + (finished ? 0 : 1), deck.length),
+        total: deck.length,
+        ok: solvedCount,
+        hints: hintCount,
+      });
+
+      const restartBtn = document.createElement("button");
+      restartBtn.type = "button";
+      restartBtn.className = "btn-secondary btn-sm whitespace-nowrap shrink-0";
+      restartBtn.textContent = t("learnFlashRestart", lang);
+      restartBtn.addEventListener("click", () => {
+        deck = shuffleArr(allItems);
+        idx = 0;
+        solvedCount = 0;
+        hintCount = 0;
+        setupWord(deck[0]);
+        draw();
+      });
+      topRow.append(statsEl, restartBtn);
+
+      const progTrack = document.createElement("div");
+      progTrack.className = "progress-track";
+      const progFill = document.createElement("div");
+      progFill.className = `progress-fill ${finished ? "gold" : ""}`;
+      const pct = deck.length > 0 ? Math.round((idx / deck.length) * 100) : 0;
+      progFill.style.width = `${pct}%`;
+      progTrack.appendChild(progFill);
+
+      bar.append(topRow, progTrack);
+      host.appendChild(bar);
+
+      if (finished) {
+        this.stopPracticeRuntime();
+        const doneBox = document.createElement("div");
+        doneBox.className = "glass-panel text-center space-y-3 py-6";
+        const dh = document.createElement("h2");
+        dh.className = "m-0 text-xl text-[var(--good)]";
+        dh.textContent = t("learnScrambleDoneTitle", lang);
+        const dp = document.createElement("p");
+        dp.className = "text-sm text-[var(--muted)] m-0 tabular-nums";
+        dp.textContent = t("learnScrambleDoneDesc", lang, {
+          ok: solvedCount,
+          total: deck.length,
+        });
+        const dActs = document.createElement("div");
+        dActs.className = "flex flex-wrap justify-center gap-2 pt-1";
+        const againBtn = document.createElement("button");
+        againBtn.type = "button";
+        againBtn.className = "btn-secondary";
+        againBtn.textContent = t("learnFlashRestart", lang);
+        againBtn.addEventListener("click", () => restartBtn.click());
+        dActs.appendChild(againBtn);
+        if (onTakeTest) {
+          const tBtn = document.createElement("button");
+          tBtn.type = "button";
+          tBtn.className = "btn-primary";
+          tBtn.textContent = t("capTestBtn", lang);
+          tBtn.addEventListener("click", onTakeTest);
+          dActs.appendChild(tBtn);
+        }
+        doneBox.append(dh, dp, dActs);
+        host.appendChild(doneBox);
+        return;
+      }
+
+      const cur = deck[idx];
+      const stage = document.createElement("div");
+      stage.className = "glass-panel space-y-4";
+
+      const pHead = document.createElement("div");
+      pHead.className = "flex flex-col items-center text-center gap-1.5";
+      if (cur.flagCode && !cur.scrambleHideFlag) {
+        pHead.appendChild(renderFlagImgOrEmoji(cur.flagCode, cur.flagName || "", "flag-thumb"));
+      } else if (cur.badgeText) {
+        const chip = document.createElement("span");
+        chip.className = "code-chip";
+        chip.textContent = cur.badgeText;
+        pHead.appendChild(chip);
+      }
+      const pTitle = document.createElement("div");
+      pTitle.className = "text-xl font-bold";
+      pTitle.style.fontFamily = "var(--font-disp)";
+      pTitle.textContent = cur.scramblePrompt;
+      pHead.appendChild(pTitle);
+      if (cur.scrambleSub) {
+        const pSub = document.createElement("div");
+        pSub.className = "text-xs text-[var(--muted)]";
+        pSub.textContent = cur.scrambleSub;
+        pHead.appendChild(pSub);
+      }
+      stage.appendChild(pHead);
+
+      const checkCompleted = () => {
+        if (slots.some((s) => !s.isSep && s.ch === null)) {
+          status = "playing";
+          return;
+        }
+        const built = slots.map((s) => s.ch || "").join("");
+        if (norm(built) === norm(cur.scrambleTarget)) {
+          status = "solved";
+          solvedCount++;
+        } else {
+          status = "wrong";
+        }
+      };
+
+      const placeTile = (tile: Tile) => {
+        if (tile.used || status === "solved" || status === "skipped") return;
+        const targetSlot = slots.find((s) => !s.isSep && s.ch === null);
+        if (!targetSlot) return;
+        tile.used = true;
+        targetSlot.tileId = tile.id;
+        targetSlot.ch = tile.ch;
+        checkCompleted();
+        draw();
+      };
+
+      const removeSlot = (slot: Slot) => {
+        if (slot.isSep || slot.ch === null || status === "solved" || status === "skipped") return;
+        if (slot.tileId !== null) {
+          const tObj = tiles.find((tItem) => tItem.id === slot.tileId);
+          if (tObj) tObj.used = false;
+        }
+        slot.tileId = null;
+        slot.ch = null;
+        status = "playing";
+        draw();
+      };
+
+      const clearAll = () => {
+        if (status === "solved" || status === "skipped") return;
+        for (const s of slots) {
+          if (!s.isSep) {
+            s.tileId = null;
+            s.ch = null;
+          }
+        }
+        for (const tObj of tiles) tObj.used = false;
+        status = "playing";
+        draw();
+      };
+
+      const useHintLetter = () => {
+        if (status === "solved" || status === "skipped") return;
+        let slotIdx = slots.findIndex((s) => !s.isSep && s.ch === null);
+        if (slotIdx === -1) {
+          slotIdx = slots.findIndex(
+            (s) => !s.isSep && norm(s.ch || "") !== norm(s.expected)
+          );
+        }
+        if (slotIdx === -1) return;
+        const targetSlot = slots[slotIdx];
+        if (targetSlot.tileId !== null) {
+          const oldTile = tiles.find((tObj) => tObj.id === targetSlot.tileId);
+          if (oldTile) oldTile.used = false;
+          targetSlot.tileId = null;
+          targetSlot.ch = null;
+        }
+        let matchTile = tiles.find(
+          (tObj) => !tObj.used && norm(tObj.ch) === norm(targetSlot.expected)
+        );
+        if (!matchTile) {
+          const donorSlot = slots.find(
+            (s, sIdx) =>
+              sIdx !== slotIdx &&
+              !s.isSep &&
+              s.tileId !== null &&
+              norm(s.ch || "") === norm(targetSlot.expected) &&
+              norm(s.ch || "") !== norm(s.expected)
+          );
+          if (donorSlot && donorSlot.tileId !== null) {
+            matchTile = tiles.find((tObj) => tObj.id === donorSlot.tileId);
+            donorSlot.tileId = null;
+            donorSlot.ch = null;
+          }
+        }
+        if (matchTile) {
+          matchTile.used = true;
+          targetSlot.tileId = matchTile.id;
+          targetSlot.ch = matchTile.ch;
+        } else {
+          targetSlot.ch = targetSlot.expected;
+        }
+        hintCount++;
+        checkCompleted();
+        draw();
+      };
+
+      const advanceWord = () => {
+        idx++;
+        if (idx < deck.length) setupWord(deck[idx]);
+        draw();
+      };
+
+      const slotsWrap = document.createElement("div");
+      slotsWrap.className = "flex flex-wrap justify-center gap-1.5";
+      for (const s of slots) {
+        if (s.isSep) {
+          const sepEl = document.createElement("span");
+          sepEl.className = "letter-slot sep";
+          sepEl.textContent = s.expected === " " ? "" : s.expected;
+          slotsWrap.appendChild(sepEl);
+        } else {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = `letter-slot ${s.ch !== null ? "filled cursor-pointer" : ""}`;
+          btn.disabled = s.ch === null || status === "solved" || status === "skipped";
+          btn.textContent = s.ch ?? "";
+          btn.addEventListener("click", () => removeSlot(s));
+          slotsWrap.appendChild(btn);
+        }
+      }
+      stage.appendChild(slotsWrap);
+
+      const bankWrap = document.createElement("div");
+      bankWrap.className = "flex flex-wrap justify-center gap-2";
+      for (const tile of tiles) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "letter-tile";
+        btn.disabled = tile.used || status === "solved" || status === "skipped";
+        btn.textContent = tile.ch;
+        btn.addEventListener("click", () => placeTile(tile));
+        bankWrap.appendChild(btn);
+      }
+      stage.appendChild(bankWrap);
+
+      if (status === "solved" || status === "skipped") {
+        const fbRow = document.createElement("div");
+        fbRow.className =
+          "pt-3 border-t border-[var(--line)] flex flex-wrap items-center justify-between gap-3";
+        const fbText = document.createElement("div");
+        fbText.className = "space-y-0.5";
+        const verdict = document.createElement("div");
+        verdict.className = `font-bold text-sm ${status === "solved" ? "text-[var(--good)]" : "text-[var(--muted)]"}`;
+        verdict.textContent =
+          status === "solved" ? `✓ ${cur.scrambleTarget}` : cur.scrambleTarget;
+        fbText.appendChild(verdict);
+        if (cur.tip) {
+          const tipP = document.createElement("div");
+          tipP.className = "text-xs text-[var(--muted)]";
+          tipP.textContent = cur.tip;
+          fbText.appendChild(tipP);
+        }
+        const nextBtn = document.createElement("button");
+        nextBtn.type = "button";
+        nextBtn.className = "btn-primary btn-sm whitespace-nowrap shrink-0";
+        nextBtn.textContent = t("learnBlitzNext", lang);
+        nextBtn.addEventListener("click", advanceWord);
+        fbRow.append(fbText, nextBtn);
+        stage.appendChild(fbRow);
+      } else {
+        if (status === "wrong") {
+          const errDiv = document.createElement("div");
+          errDiv.className = "text-center text-xs font-semibold text-[var(--bad)]";
+          errDiv.textContent = `✗ ${t("learnScrambleWrong", lang)}`;
+          stage.appendChild(errDiv);
+        } else {
+          const hintDiv = document.createElement("div");
+          hintDiv.className = "text-center text-xs text-[var(--muted)]";
+          hintDiv.textContent = t("learnScramblePlaceholder", lang);
+          stage.appendChild(hintDiv);
+        }
+
+        const ctrlRow = document.createElement("div");
+        ctrlRow.className = "flex flex-wrap justify-center gap-2";
+        const clrBtn = document.createElement("button");
+        clrBtn.type = "button";
+        clrBtn.className = "btn-secondary btn-sm whitespace-nowrap shrink-0";
+        clrBtn.textContent = t("learnScrambleClear", lang);
+        clrBtn.addEventListener("click", clearAll);
+
+        const hintBtn = document.createElement("button");
+        hintBtn.type = "button";
+        hintBtn.className = "btn-secondary btn-sm whitespace-nowrap shrink-0";
+        hintBtn.textContent = t("learnScrambleHintBtn", lang);
+        hintBtn.addEventListener("click", useHintLetter);
+
+        const skipBtn = document.createElement("button");
+        skipBtn.type = "button";
+        skipBtn.className = "btn-secondary btn-sm whitespace-nowrap shrink-0";
+        skipBtn.textContent = t("learnScrambleSkip", lang);
+        skipBtn.addEventListener("click", () => {
+          status = "skipped";
+          draw();
+        });
+        ctrlRow.append(clrBtn, hintBtn, skipBtn);
+        stage.appendChild(ctrlRow);
+      }
+
+      host.appendChild(stage);
+
+      if (this.practiceKeyHandler) {
+        window.removeEventListener("keydown", this.practiceKeyHandler);
+      }
+      this.practiceKeyHandler = (e: KeyboardEvent) => {
+        if (!host.isConnected) {
+          this.stopPracticeRuntime();
+          return;
+        }
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+        if (status === "solved" || status === "skipped") {
+          if (e.key === "Enter" || e.code === "Space" || e.key === " ") {
+            e.preventDefault();
+            advanceWord();
+          }
+          return;
+        }
+        if (e.key === "Backspace") {
+          e.preventDefault();
+          const lastFilled = [...slots].reverse().find((s) => !s.isSep && s.ch !== null);
+          if (lastFilled) removeSlot(lastFilled);
+          return;
+        }
+        if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          const match = tiles.find((tObj) => !tObj.used && norm(tObj.ch) === norm(e.key));
+          if (match) {
+            e.preventDefault();
+            placeTile(match);
+          }
+        }
+      };
+      window.addEventListener("keydown", this.practiceKeyHandler);
+    };
+
+    draw();
+  }
+
   private renderWeakSpotsDeckView(lang: Lang): void {
     const top = document.createElement("div");
     top.className = "flex flex-wrap items-center justify-between gap-2 mb-3";
@@ -1243,7 +2686,7 @@ export class LearnController {
     const title = document.createElement("h1");
     title.className = "m-0 text-xl";
     title.textContent = t("learnWeakSpotsTitle", lang);
-    top.append(back, title);
+    top.append(back, title, this.buildPracticeModeToggle(lang));
     this.root.appendChild(top);
 
     const sub = document.createElement("p");
@@ -1258,17 +2701,92 @@ export class LearnController {
       return;
     }
 
-    const deckId = `weak:${this.topic}:${keys.join(",")}`;
-    this.renderFlashcardDeck(
-      deckId,
-      this.topic,
-      (rev) => {
-        if (this.topic === "us") return this.buildUsFlashCards(keys, lang, rev);
-        if (this.topic === "ac") return this.buildAcFlashCards(keys, lang, rev);
-        return this.buildCountryFlashCards(keys, this.topic, lang, rev);
-      },
-      lang
-    );
+    if (this.practiceMode === "flashcards") {
+      const deckId = `weak:${this.topic}:${keys.join(",")}`;
+      this.renderFlashcardDeck(
+        deckId,
+        this.topic,
+        (rev) => {
+          if (this.topic === "us") return this.buildUsFlashCards(keys, lang, rev);
+          if (this.topic === "ac") return this.buildAcFlashCards(keys, lang, rev);
+          return this.buildCountryFlashCards(keys, this.topic, lang, rev);
+        },
+        lang
+      );
+    } else {
+      const items = this.buildPracticeItems(keys, this.topic, lang);
+      this.renderPracticeToolHost(this.practiceMode, this.topic, items, lang);
+    }
+  }
+
+  private renderRegionPracticeView(lang: Lang): void {
+    const regionLabel =
+      this.topic === "us" || this.topic === "ac"
+        ? lang === "ja"
+          ? "米国"
+          : "USA"
+        : regionDisplayName(this.currentRegion, lang);
+
+    const top = document.createElement("div");
+    top.className = "flex flex-wrap items-center justify-between gap-2 mb-3";
+    const back = document.createElement("button");
+    back.type = "button";
+    back.className = "btn-secondary btn-sm";
+    back.textContent = t("btnBackToLessons", lang);
+    back.addEventListener("click", () => {
+      this.practiceRegionActive = false;
+      this.deckState = null;
+      this.render();
+    });
+    const title = document.createElement("h1");
+    title.className = "m-0 text-xl";
+    title.textContent = t("learnPracticeRegionTitle", lang, { region: regionLabel });
+    top.append(back, title, this.buildPracticeModeToggle(lang));
+    this.root.appendChild(top);
+
+    const subRow = document.createElement("div");
+    subRow.className = "flex flex-wrap items-center justify-between gap-2 mb-3";
+    const sub = document.createElement("p");
+    sub.className = "text-xs text-[var(--muted)] m-0";
+    sub.textContent = t("learnPracticeRegionSub", lang, { region: regionLabel });
+    const newSetBtn = document.createElement("button");
+    newSetBtn.type = "button";
+    newSetBtn.className = "btn-secondary btn-sm whitespace-nowrap shrink-0";
+    newSetBtn.textContent = t("learnNewSet", lang);
+    newSetBtn.addEventListener("click", () => {
+      this.practiceSeedKeys = this.pickPracticeRegionKeys(this.topic);
+      this.deckState = null;
+      this.render();
+    });
+    subRow.append(sub, newSetBtn);
+    this.root.appendChild(subRow);
+
+    if (this.practiceSeedKeys.length === 0) {
+      this.practiceSeedKeys = this.pickPracticeRegionKeys(this.topic);
+    }
+    const keys = this.practiceSeedKeys;
+    if (keys.length === 0) {
+      this.practiceRegionActive = false;
+      this.render();
+      return;
+    }
+
+    if (this.practiceMode === "flashcards") {
+      const deckId = `prac:${this.topic}:${this.currentRegion}:${keys.join(",")}`;
+      this.renderFlashcardDeck(
+        deckId,
+        this.topic,
+        (rev) => {
+          if (this.topic === "us") return this.buildUsFlashCards(keys, lang, rev);
+          if (this.topic === "ac") return this.buildAcFlashCards(keys, lang, rev);
+          return this.buildCountryFlashCards(keys, this.topic, lang, rev);
+        },
+        lang
+      );
+    } else {
+      const items = this.buildPracticeItems(keys, this.topic, lang);
+      this.renderPracticeToolHost(this.practiceMode, this.topic, items, lang);
+    }
   }
 
   render(): void {
@@ -1278,6 +2796,10 @@ export class LearnController {
 
     if (this.weakDeckActive) {
       this.renderWeakSpotsDeckView(lang);
+      return;
+    }
+    if (this.practiceRegionActive) {
+      this.renderRegionPracticeView(lang);
       return;
     }
     if (this.topic === "ac" && this.activeAcLesson) {
@@ -2030,6 +3552,14 @@ export class LearnController {
         lang,
         startLessonTest
       );
+    } else if (this.studyMode !== "explore") {
+      this.renderPracticeToolHost(
+        this.studyMode,
+        "flag",
+        this.buildPracticeItems(lesson.codes, "flag", lang),
+        lang,
+        startLessonTest
+      );
     } else {
       const controlsBar = document.createElement("div");
       controlsBar.className = "flex flex-wrap items-center justify-between gap-2 mb-3";
@@ -2236,6 +3766,14 @@ export class LearnController {
         `map:${lesson.id}`,
         "map",
         (rev) => this.buildCountryFlashCards(lesson.codes, "map", lang, rev),
+        lang,
+        startLessonTest
+      );
+    } else if (this.studyMode !== "explore") {
+      this.renderPracticeToolHost(
+        this.studyMode,
+        "map",
+        this.buildPracticeItems(lesson.codes, "map", lang),
         lang,
         startLessonTest
       );
@@ -2469,6 +4007,14 @@ export class LearnController {
         lang,
         startTest
       );
+    } else if (this.studyMode !== "explore") {
+      this.renderPracticeToolHost(
+        this.studyMode,
+        topic,
+        this.buildPracticeItems(lesson.codes, topic, lang),
+        lang,
+        startTest
+      );
     } else {
       const ctrl = document.createElement("div");
       ctrl.className = "flex flex-wrap items-center justify-between gap-3 mb-3";
@@ -2699,6 +4245,14 @@ export class LearnController {
         `ac:${lesson.id}`,
         "ac",
         (rev) => this.buildAcFlashCards(lesson.codes, lang, rev),
+        lang,
+        startTest
+      );
+    } else if (this.studyMode !== "explore") {
+      this.renderPracticeToolHost(
+        this.studyMode,
+        "ac",
+        this.buildPracticeItems(lesson.codes, "ac", lang),
         lang,
         startTest
       );
@@ -2975,6 +4529,14 @@ export class LearnController {
         `us:${lesson.id}`,
         "us",
         (rev) => this.buildUsFlashCards(lesson.states, lang, rev),
+        lang,
+        startTest
+      );
+    } else if (this.studyMode !== "explore") {
+      this.renderPracticeToolHost(
+        this.studyMode,
+        "us",
+        this.buildPracticeItems(lesson.states, "us", lang),
         lang,
         startTest
       );
