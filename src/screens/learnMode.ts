@@ -21,7 +21,11 @@ import {
   getGdpLessonsForRegion,
   isGdpLessonId,
 } from "../data/countryGdp";
-import { US_STATE_BY_ID, US_STATE_REGIONS, getUsLessonsForRegion } from "../data/usStates";
+import {
+  US_STATE_BY_ID,
+  US_STATE_REGIONS,
+  getUsLessonsForRegion,
+} from "../data/usStates";
 import {
   countryDisplayName,
   countryTip,
@@ -43,13 +47,20 @@ import {
   clearLearnProgress,
   clearUsStatesProgress,
   getAreaCodeLearn,
+  getAreaCodeStats,
   getCapitalsLearn,
+  getCapitalsStats,
   getCurrencyLearn,
+  getCurrencyStats,
   getDialLangLearn,
+  getDialLangStats,
   getFlagLearnProgress,
   getGeoFactsLearn,
+  getGeoFactsStats,
+  getHistory,
   getLearnProgress,
   getUsStatesLearn,
+  getUsStatesStats,
 } from "../storage";
 import type {
   AreaCodeLesson,
@@ -103,6 +114,56 @@ export interface LearnCallbacks {
   onTopicChange?: (topic: LearnTopic) => void;
 }
 
+interface FlashCardItem {
+  key: string;
+  badgeText?: string;
+  flagCode?: string;
+  flagName?: string;
+  usStateId?: string;
+  frontTitle: string;
+  frontSub?: string;
+  backTitle: string;
+  backSub?: string;
+  tip?: string;
+  accuracyText?: string;
+}
+
+interface FlashDeckState {
+  deckId: string;
+  queue: string[];
+  mastered: Set<string>;
+  total: number;
+  flipped: boolean;
+  reverse: boolean;
+}
+
+type CountryFactTopic = "cap" | "curr" | "dial" | "lang" | "tld" | "drive" | "sub";
+
+function isFactTopic(topic: LearnTopic): topic is CountryFactTopic {
+  return (
+    topic === "cap" ||
+    topic === "curr" ||
+    topic === "dial" ||
+    topic === "lang" ||
+    topic === "tld" ||
+    topic === "drive" ||
+    topic === "sub"
+  );
+}
+
+function canReverseFlashcard(topic: LearnTopic): boolean {
+  return topic !== "drive" && topic !== "sub";
+}
+
+function shuffleArr<T>(arr: T[]): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
 export class LearnController {
   private root: HTMLElement;
   private cb: LearnCallbacks;
@@ -110,6 +171,9 @@ export class LearnController {
   private topic: LearnTopic = "map";
   private currentRegion: RegionId = "Africa";
   private lessonGroupBy: "subregion" | "gdp" = "subregion";
+  private studyMode: "explore" | "flashcards" = "explore";
+  private showFactsMap = true;
+
   private activeLesson: Lesson | null = null;
   private selectedCode: string | null = null;
   private showSelectedDetails = false;
@@ -127,11 +191,13 @@ export class LearnController {
   private previewStateId: string | null = null;
   private activeAcLesson: AreaCodeLesson | null = null;
   private revealedAcStates = new Set<string>();
-  private flashIdx = 0;
-  private flashRevealed = false;
   private activeUsLesson: UsStateLesson | null = null;
   private previewUsStateId: string | null = null;
   private revealedUsStates = new Set<string>();
+
+  private weakDeckActive = false;
+  private deckState: FlashDeckState | null = null;
+  private flashKeyHandler: ((e: KeyboardEvent) => void) | null = null;
 
   private showTips = false;
   private showOverviewGallery = false;
@@ -149,6 +215,8 @@ export class LearnController {
       this.activeLesson = null;
       this.activeAcLesson = null;
       this.activeUsLesson = null;
+      this.weakDeckActive = false;
+      this.deckState = null;
       this.selectedCode = null;
       this.showSelectedDetails = false;
       this.previewStateId = null;
@@ -179,6 +247,8 @@ export class LearnController {
     this.activeLesson = null;
     this.activeAcLesson = null;
     this.activeUsLesson = null;
+    this.weakDeckActive = false;
+    this.deckState = null;
     this.render();
   }
 
@@ -191,6 +261,8 @@ export class LearnController {
     this.currentRegion = hit.region;
     this.activeLesson = hit.lesson;
     this.activeAcLesson = null;
+    this.weakDeckActive = false;
+    this.deckState = null;
     this.selectedCode = hit.lesson.codes[0] || null;
     this.showSelectedDetails = false;
     if (this.selectedCode) {
@@ -203,8 +275,116 @@ export class LearnController {
   }
 
   destroyMap(): void {
+    this.detachFlashKeys();
     this.mapView?.destroy();
     this.mapView = null;
+  }
+
+  private detachFlashKeys(): void {
+    if (this.flashKeyHandler) {
+      window.removeEventListener("keydown", this.flashKeyHandler);
+      this.flashKeyHandler = null;
+    }
+  }
+
+  private getTopicMasteryCounts(topic: LearnTopic): { done: number; total: number } {
+    if (topic === "ac") {
+      const learn = getAreaCodeLearn();
+      return {
+        done: AC_REGIONS.filter((r) => learn.regions[r.id]?.passed).length,
+        total: AC_REGIONS.length,
+      };
+    }
+    if (topic === "us") {
+      const learn = getUsStatesLearn();
+      return {
+        done: US_STATE_REGIONS.filter((r) => learn.regions[r.id]?.passed).length,
+        total: US_STATE_REGIONS.length,
+      };
+    }
+    if (topic === "map" || topic === "flag") {
+      const prog = topic === "flag" ? getFlagLearnProgress() : getLearnProgress();
+      return {
+        done: ALL_REGIONS.filter((r) => prog.regions[r]?.ok).length,
+        total: ALL_REGIONS.length,
+      };
+    }
+    const prog =
+      topic === "cap"
+        ? getCapitalsLearn()
+        : topic === "curr"
+          ? getCurrencyLearn()
+          : topic === "dial" || topic === "lang"
+            ? getDialLangLearn()
+            : getGeoFactsLearn();
+    const isPref = topic === "dial" || topic === "lang" || topic === "tld" || topic === "drive" || topic === "sub";
+    return {
+      done: ALL_REGIONS.filter((r) => prog.regions[isPref ? `${topic}:${r}` : r]?.passed).length,
+      total: ALL_REGIONS.length,
+    };
+  }
+
+  private getStatsForTopic(topic: LearnTopic): Map<string, [number, number]> {
+    const out = new Map<string, [number, number]>();
+    if (topic === "map" || topic === "flag") {
+      const h = getHistory();
+      for (const [code, s] of Object.entries(h.countries)) {
+        if (s.a > 0) out.set(code, [s.c, Math.max(0, s.a - s.c)]);
+      }
+      return out;
+    }
+    const raw =
+      topic === "cap"
+        ? getCapitalsStats()
+        : topic === "curr"
+          ? getCurrencyStats()
+          : topic === "dial" || topic === "lang"
+            ? getDialLangStats()
+            : topic === "us"
+              ? getUsStatesStats()
+              : topic === "ac"
+                ? getAreaCodeStats()
+                : getGeoFactsStats();
+    for (const [k, pair] of Object.entries(raw)) {
+      if (pair[0] + pair[1] > 0) out.set(k, [pair[0], pair[1]]);
+    }
+    return out;
+  }
+
+  private getWeakKeys(topic: LearnTopic, limit = 15): string[] {
+    const stats = this.getStatsForTopic(topic);
+    const mode = this.cb.getListMode();
+    const validSet =
+      topic === "us"
+        ? new Set(Object.keys(US_STATE_BY_ID))
+        : topic === "ac"
+          ? new Set(Object.keys(AC_CODE_TO_STATE))
+          : new Set(getActiveCountries(mode).map((c) => c.code));
+
+    return Array.from(stats.entries())
+      .filter(([k, [ok, bad]]) => {
+        if (!validSet.has(k) || bad <= 0) return false;
+        if (isFactTopic(topic) && topic !== "cap" && topic !== "sub" && !COUNTRY_FACTS[k]) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const ratioA = a[1][1] / (a[1][0] + a[1][1]);
+        const ratioB = b[1][1] / (b[1][0] + b[1][1]);
+        if (ratioB !== ratioA) return ratioB - ratioA;
+        return b[1][1] - a[1][1];
+      })
+      .slice(0, limit)
+      .map(([k]) => k);
+  }
+
+  private formatAccuracy(key: string, topic: LearnTopic, lang: Lang): string | undefined {
+    const st = this.getStatsForTopic(topic).get(key);
+    if (!st) return undefined;
+    const total = st[0] + st[1];
+    if (total === 0) return undefined;
+    return t("learnAccuracyInline", lang, { ok: st[0], total });
   }
 
   private renderTopicTabs(lang: Lang): void {
@@ -226,8 +406,14 @@ export class LearnController {
     for (const [tp, label] of items) {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = this.topic === tp ? "btn-primary btn-sm" : "btn-secondary btn-sm";
-      b.textContent = label;
+      b.className = `${this.topic === tp ? "btn-primary btn-sm" : "btn-secondary btn-sm"} tabular-nums`;
+      const { done, total } = this.getTopicMasteryCounts(tp);
+      b.textContent =
+        done === total
+          ? `✓ ${label}`
+          : done > 0
+            ? `${label} ${done}/${total}`
+            : label;
       b.addEventListener("click", () => {
         this.setTopic(tp);
         this.render();
@@ -235,6 +421,216 @@ export class LearnController {
       bar.appendChild(b);
     }
     this.root.appendChild(bar);
+  }
+
+  private buildCourseSummaryBar(topic: LearnTopic, lang: Lang): HTMLDivElement {
+    const box = document.createElement("div");
+    box.className = "glass-panel mb-4 space-y-2.5";
+
+    const listMode = this.cb.getListMode();
+    let passedLessons = 0;
+    let totalLessons = 0;
+    let doneRegions = 0;
+    let totalRegions = 0;
+    let nextLabel = "";
+    let onNext: (() => void) | null = null;
+
+    if (topic === "us") {
+      const learn = getUsStatesLearn();
+      totalRegions = US_STATE_REGIONS.length;
+      for (const reg of US_STATE_REGIONS) {
+        if (learn.regions[reg.id]?.passed) doneRegions++;
+        const ls = getUsLessonsForRegion(reg.id);
+        for (const l of ls) {
+          totalLessons++;
+          if (learn.lessons[l.id]?.passed) {
+            passedLessons++;
+          } else if (!onNext) {
+            nextLabel = t("learnContinueLesson", lang, {
+              lesson: lang === "ja" ? l.titleJa : l.titleEn,
+            });
+            onNext = () => {
+              this.activeUsLesson = l;
+              this.revealedUsStates.clear();
+              this.cb.mascot.say("lessonOpen");
+              this.render();
+            };
+          }
+        }
+        if (!onNext && ls.every((l) => learn.lessons[l.id]?.passed) && !learn.regions[reg.id]?.passed) {
+          nextLabel = t("learnContinueRegQuiz", lang, {
+            region: lang === "ja" ? reg.ja : reg.en,
+          });
+          onNext = () => {
+            this.cb.onStartTopicTest({ topic: "us", kind: "region", regionId: reg.id });
+          };
+        }
+      }
+    } else if (topic === "ac") {
+      const learn = getAreaCodeLearn();
+      totalRegions = AC_REGIONS.length;
+      for (const reg of AC_REGIONS) {
+        if (learn.regions[reg.id]?.passed) doneRegions++;
+        const ls = getAcLessonsForRegion(reg.id);
+        for (const l of ls) {
+          totalLessons++;
+          if (learn.lessons[l.id]?.passed) {
+            passedLessons++;
+          } else if (!onNext) {
+            nextLabel = t("learnContinueLesson", lang, {
+              lesson: lang === "ja" ? l.titleJa : l.titleEn,
+            });
+            onNext = () => {
+              this.activeAcLesson = l;
+              this.revealedAcStates.clear();
+              this.cb.mascot.say("lessonOpen");
+              this.render();
+            };
+          }
+        }
+        if (!onNext && ls.every((l) => learn.lessons[l.id]?.passed) && !learn.regions[reg.id]?.passed) {
+          nextLabel = t("learnContinueRegQuiz", lang, {
+            region: lang === "ja" ? reg.ja : reg.en,
+          });
+          onNext = () => {
+            this.cb.onStartTopicTest({ topic: "ac", kind: "region", regionId: reg.id });
+          };
+        }
+      }
+    } else {
+      const isMapFlag = topic === "map" || topic === "flag";
+      const mfProg = topic === "flag" ? getFlagLearnProgress() : getLearnProgress();
+      const cfProg =
+        topic === "cap"
+          ? getCapitalsLearn()
+          : topic === "curr"
+            ? getCurrencyLearn()
+            : topic === "dial" || topic === "lang"
+              ? getDialLangLearn()
+              : getGeoFactsLearn();
+      const isPref =
+        topic === "dial" || topic === "lang" || topic === "tld" || topic === "drive" || topic === "sub";
+      const lessonPassed = (id: string) =>
+        isMapFlag
+          ? Boolean(mfProg.lessons[id]?.ok)
+          : Boolean(cfProg.lessons[isPref ? `${topic}:${id}` : id]?.passed);
+      const regionPassed = (r: RegionId) =>
+        isMapFlag
+          ? Boolean(mfProg.regions[r]?.ok)
+          : Boolean(cfProg.regions[isPref ? `${topic}:${r}` : r]?.passed);
+
+      totalRegions = ALL_REGIONS.length;
+      const orderedRegions: RegionId[] = [
+        this.currentRegion,
+        ...ALL_REGIONS.filter((r) => r !== this.currentRegion),
+      ];
+      for (const r of orderedRegions) {
+        if (regionPassed(r)) doneRegions++;
+        const subLs = getLessonsForRegion(r, listMode);
+        const gdpLs = getGdpLessonsForRegion(r, listMode);
+        const activeLs = this.lessonGroupBy === "gdp" ? gdpLs : subLs;
+        const altLs = this.lessonGroupBy === "gdp" ? subLs : gdpLs;
+
+        for (const l of activeLs) {
+          totalLessons++;
+          const ok = lessonPassed(l.id);
+          if (ok) {
+            passedLessons++;
+          } else if (!onNext && !altLs.every((al) => lessonPassed(al.id))) {
+            nextLabel = t("learnContinueLesson", lang, {
+              lesson: lang === "ja" ? l.ja : l.en,
+            });
+            onNext = () => {
+              this.currentRegion = r;
+              this.activeLesson = l;
+              this.selectedCode = l.codes[0] || null;
+              this.showSelectedDetails = false;
+              this.revealedCodes.clear();
+              this.revealedFlagNames.clear();
+              if (this.selectedCode) {
+                (topic === "flag" ? this.flagStudied : this.studied).add(this.selectedCode);
+              }
+              this.cb.mascot.say("lessonOpen");
+              this.render();
+            };
+          }
+        }
+        if (
+          !onNext &&
+          (subLs.every((l) => lessonPassed(l.id)) || gdpLs.every((l) => lessonPassed(l.id))) &&
+          !regionPassed(r)
+        ) {
+          nextLabel = t("learnContinueRegQuiz", lang, { region: regionDisplayName(r, lang) });
+          onNext = () => {
+            this.currentRegion = r;
+            if (isMapFlag) {
+              const codes = getActiveCountries(listMode)
+                .filter((c) => c.region === r)
+                .map((c) => c.code);
+              this.cb.onStartTest({
+                kind: "region",
+                id: r,
+                region: r,
+                codes,
+                game: topic === "flag" ? this.flagTestFormat : this.testFormat,
+                mode: topic,
+              });
+            } else {
+              this.cb.onStartTopicTest({ topic, kind: "region", region: r });
+            }
+          };
+        }
+      }
+    }
+
+    const pct = totalLessons > 0 ? Math.round((passedLessons / totalLessons) * 100) : 0;
+    const weakKeys = this.getWeakKeys(topic);
+
+    const topRow = document.createElement("div");
+    topRow.className = "flex flex-wrap items-center justify-between gap-3";
+    const meta = document.createElement("div");
+    meta.className = "text-xs font-semibold text-[var(--muted)] tabular-nums";
+    meta.textContent = t("learnCourseProgress", lang, {
+      passed: passedLessons,
+      total: totalLessons,
+      done: doneRegions,
+      regTotal: totalRegions,
+    });
+
+    const acts = document.createElement("div");
+    acts.className = "flex flex-wrap items-center gap-2";
+    if (weakKeys.length > 0) {
+      const weakBtn = document.createElement("button");
+      weakBtn.type = "button";
+      weakBtn.className = "btn-secondary btn-sm tabular-nums";
+      weakBtn.textContent = t("learnWeakSpotsBtn", lang, { n: weakKeys.length });
+      weakBtn.addEventListener("click", () => {
+        this.weakDeckActive = true;
+        this.deckState = null;
+        this.cb.mascot.say("lessonOpen");
+        this.render();
+      });
+      acts.appendChild(weakBtn);
+    }
+    if (onNext && nextLabel) {
+      const nextBtn = document.createElement("button");
+      nextBtn.type = "button";
+      nextBtn.className = "btn-primary btn-sm";
+      nextBtn.textContent = nextLabel;
+      nextBtn.addEventListener("click", onNext);
+      acts.appendChild(nextBtn);
+    }
+    topRow.append(meta, acts);
+
+    const track = document.createElement("div");
+    track.className = "progress-track";
+    const fill = document.createElement("div");
+    fill.className = `progress-fill ${doneRegions === totalRegions && totalRegions > 0 ? "gold" : ""}`;
+    fill.style.width = `${pct}%`;
+    track.appendChild(fill);
+
+    box.append(topRow, track);
+    return box;
   }
 
   private buildGroupByRow(lang: Lang): HTMLDivElement {
@@ -263,6 +659,31 @@ export class LearnController {
       wrap.appendChild(b);
     });
     return wrap;
+  }
+
+  private buildStudyModeToggle(lang: Lang): HTMLDivElement {
+    const seg = document.createElement("div");
+    seg.className = "flex gap-1.5";
+    (
+      [
+        ["explore", t("learnModeExplore", lang)],
+        ["flashcards", t("learnModeFlashcards", lang)],
+      ] as ["explore" | "flashcards", string][]
+    ).forEach(([val, label]) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = this.studyMode === val ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.textContent = label;
+      b.addEventListener("click", () => {
+        if (this.studyMode !== val) {
+          this.studyMode = val;
+          this.deckState = null;
+          this.render();
+        }
+      });
+      seg.appendChild(b);
+    });
+    return seg;
   }
 
   private buildDisclosurePanel(
@@ -300,11 +721,565 @@ export class LearnController {
     return box;
   }
 
+  private buildCountryFlashCards(
+    codes: string[],
+    topic: Exclude<LearnTopic, "us" | "ac">,
+    lang: Lang,
+    reverse: boolean
+  ): FlashCardItem[] {
+    const out: FlashCardItem[] = [];
+    for (const code of codes) {
+      const c = COUNTRY_BY_CODE[code];
+      if (!c) continue;
+      const f = COUNTRY_FACTS[code];
+      if (isFactTopic(topic) && topic !== "cap" && topic !== "sub" && !f) continue;
+
+      const cName = countryDisplayName(c, lang);
+      const otherName = lang === "ja" ? c.name : c.ja;
+      const gdpText = `${t("atlasFactGdp", lang)}: ${formatGdpUsd(getCountryGdpB(c.code), lang)}`;
+      const tip = `${countryTip(c, lang)} (${gdpText})`;
+      const accuracyText = this.formatAccuracy(c.code, topic, lang);
+
+      if (topic === "flag") {
+        if (!reverse) {
+          out.push({
+            key: code,
+            flagCode: code,
+            flagName: c.name,
+            frontTitle: regionDisplayName(c.region, lang),
+            frontSub: t("learnFlashTapReveal", lang),
+            backTitle: cName,
+            backSub: otherName,
+            tip,
+            accuracyText,
+          });
+        } else {
+          out.push({
+            key: code,
+            frontTitle: cName,
+            frontSub: otherName,
+            backTitle: cName,
+            backSub: regionDisplayName(c.region, lang),
+            flagCode: code,
+            flagName: c.name,
+            tip,
+            accuracyText,
+          });
+        }
+        continue;
+      }
+
+      if (topic === "map") {
+        const cap = lang === "ja" ? `${c.capJa} (${c.capEn})` : `${c.capEn} (${c.capJa})`;
+        if (!reverse) {
+          out.push({
+            key: code,
+            flagCode: code,
+            flagName: c.name,
+            frontTitle: cName,
+            frontSub: `${regionDisplayName(c.region, lang)} · ${subRegionDisplayName(c.subRegion, lang)}`,
+            backTitle: cap,
+            backSub: otherName,
+            tip,
+            accuracyText,
+          });
+        } else {
+          out.push({
+            key: code,
+            frontTitle: cap,
+            frontSub: subRegionDisplayName(c.subRegion, lang),
+            backTitle: cName,
+            backSub: otherName,
+            flagCode: code,
+            flagName: c.name,
+            tip,
+            accuracyText,
+          });
+        }
+        continue;
+      }
+
+      let ansTitle = "";
+      let ansSub = "";
+      if (topic === "cap") {
+        ansTitle = lang === "ja" ? c.capJa : c.capEn;
+        ansSub = lang === "ja" ? c.capEn : c.capJa;
+      } else if (topic === "curr" && f) {
+        ansTitle = `${lang === "ja" ? f.currencyJa : f.currencyEn} (${f.currencySymbol})`;
+        ansSub = `ISO: ${f.currencyCode}`;
+      } else if (topic === "dial" && f) {
+        ansTitle = f.dialCode;
+        ansSub = regionDisplayName(c.region, lang);
+      } else if (topic === "lang" && f) {
+        ansTitle = lang === "ja" ? f.langsJa : f.langsEn;
+        ansSub = regionDisplayName(c.region, lang);
+      } else if (topic === "tld" && f) {
+        ansTitle = f.tld;
+        ansSub = `ISO: .${c.code.toLowerCase()}`;
+      } else if (topic === "drive" && f) {
+        ansTitle = f.driveSide === "L" ? t("driveLeft", lang) : t("driveRight", lang);
+        ansSub = regionDisplayName(c.region, lang);
+      } else if (topic === "sub") {
+        ansTitle = subRegionDisplayName(c.subRegion, lang);
+        ansSub = regionDisplayName(c.region, lang);
+      }
+
+      if (!reverse || !canReverseFlashcard(topic)) {
+        out.push({
+          key: code,
+          flagCode: code,
+          flagName: c.name,
+          frontTitle: cName,
+          frontSub: otherName,
+          backTitle: ansTitle,
+          backSub: ansSub,
+          tip,
+          accuracyText,
+        });
+      } else {
+        out.push({
+          key: code,
+          frontTitle: ansTitle,
+          frontSub: ansSub,
+          backTitle: cName,
+          backSub: otherName,
+          flagCode: code,
+          flagName: c.name,
+          tip,
+          accuracyText,
+        });
+      }
+    }
+    return out;
+  }
+
+  private buildUsFlashCards(stateIds: string[], lang: Lang, reverse: boolean): FlashCardItem[] {
+    const out: FlashCardItem[] = [];
+    for (const id of stateIds) {
+      const st = US_STATE_BY_ID[id];
+      if (!st) continue;
+      const stName = `${lang === "ja" ? st.ja : st.name} (${st.id})`;
+      const capName = lang === "ja" ? `${st.capJa} (${st.capEn})` : `${st.capEn} (${st.capJa})`;
+      const tip = lang === "ja" ? st.tipJa : st.tipEn;
+      const accuracyText = this.formatAccuracy(st.id, "us", lang);
+
+      if (!reverse) {
+        out.push({
+          key: id,
+          badgeText: st.id,
+          frontTitle: lang === "ja" ? st.ja : st.name,
+          frontSub: lang === "ja" ? st.name : st.ja,
+          backTitle: capName,
+          backSub: stName,
+          usStateId: st.id,
+          tip,
+          accuracyText,
+        });
+      } else {
+        out.push({
+          key: id,
+          frontTitle: lang === "ja" ? st.capJa : st.capEn,
+          frontSub: lang === "ja" ? st.capEn : st.capJa,
+          backTitle: stName,
+          usStateId: st.id,
+          tip,
+          accuracyText,
+        });
+      }
+    }
+    return out;
+  }
+
+  private buildAcFlashCards(codes: string[], lang: Lang, reverse: boolean): FlashCardItem[] {
+    const out: FlashCardItem[] = [];
+    for (const code of codes) {
+      const st = AC_CODE_TO_STATE[code];
+      if (!st) continue;
+      const stName = `${lang === "ja" ? st.ja : st.name} (${st.id})`;
+      const note = AC_NOTES[code] || "";
+      const tip = lang === "ja" ? st.tipJa : st.tipEn;
+      const accuracyText = this.formatAccuracy(code, "ac", lang);
+
+      if (!reverse) {
+        out.push({
+          key: code,
+          frontTitle: code,
+          frontSub: t("acTitle", lang),
+          backTitle: stName,
+          backSub: note,
+          usStateId: st.id,
+          tip,
+          accuracyText,
+        });
+      } else {
+        out.push({
+          key: code,
+          badgeText: st.id,
+          frontTitle: lang === "ja" ? st.ja : st.name,
+          frontSub: note || tip,
+          backTitle: code,
+          backSub: stName,
+          usStateId: st.id,
+          tip,
+          accuracyText,
+        });
+      }
+    }
+    return out;
+  }
+
+  private renderFlashcardDeck(
+    deckId: string,
+    topic: LearnTopic,
+    buildItems: (reverse: boolean) => FlashCardItem[],
+    lang: Lang,
+    onTakeTest?: () => void
+  ): void {
+    this.detachFlashKeys();
+    const host = document.createElement("div");
+    host.className = "space-y-4 mb-4";
+    this.root.appendChild(host);
+
+    if (!this.deckState || this.deckState.deckId !== deckId) {
+      const initial = buildItems(false);
+      this.deckState = {
+        deckId,
+        queue: initial.map((c) => c.key),
+        mastered: new Set<string>(),
+        total: initial.length,
+        flipped: false,
+        reverse: false,
+      };
+    }
+
+    const renderDeckBody = () => {
+      const state = this.deckState!;
+      const items = buildItems(state.reverse);
+      const byKey = new Map(items.map((c) => [c.key, c]));
+      host.replaceChildren();
+
+      const bar = document.createElement("div");
+      bar.className = "glass-panel space-y-2.5";
+
+      const barTop = document.createElement("div");
+      barTop.className = "flex flex-wrap items-center justify-between gap-2";
+      const statsEl = document.createElement("span");
+      statsEl.className = "text-xs font-semibold text-[var(--muted)] tabular-nums";
+      statsEl.textContent = t("learnFlashStats", lang, {
+        done: state.mastered.size,
+        total: state.total,
+        left: state.queue.length,
+      });
+
+      const controls = document.createElement("div");
+      controls.className = "flex flex-wrap gap-1.5";
+      if (canReverseFlashcard(topic)) {
+        const swapBtn = document.createElement("button");
+        swapBtn.type = "button";
+        swapBtn.className = state.reverse ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+        swapBtn.textContent = t("learnFlashSwapDir", lang);
+        swapBtn.addEventListener("click", () => {
+          state.reverse = !state.reverse;
+          state.flipped = false;
+          renderDeckBody();
+        });
+        controls.appendChild(swapBtn);
+      }
+
+      const shufBtn = document.createElement("button");
+      shufBtn.type = "button";
+      shufBtn.className = "btn-secondary btn-sm";
+      shufBtn.textContent = t("learnFlashShuffle", lang);
+      shufBtn.disabled = state.queue.length <= 1;
+      shufBtn.addEventListener("click", () => {
+        state.queue = shuffleArr(state.queue);
+        state.flipped = false;
+        renderDeckBody();
+      });
+
+      const resetBtn = document.createElement("button");
+      resetBtn.type = "button";
+      resetBtn.className = "btn-secondary btn-sm";
+      resetBtn.textContent = t("learnFlashRestart", lang);
+      resetBtn.addEventListener("click", () => {
+        state.queue = items.map((c) => c.key);
+        state.mastered.clear();
+        state.flipped = false;
+        renderDeckBody();
+      });
+
+      controls.append(shufBtn, resetBtn);
+      barTop.append(statsEl, controls);
+
+      const progTrack = document.createElement("div");
+      progTrack.className = "progress-track";
+      const progFill = document.createElement("div");
+      progFill.className = `progress-fill ${state.queue.length === 0 ? "gold" : ""}`;
+      const pct = state.total > 0 ? Math.round((state.mastered.size / state.total) * 100) : 0;
+      progFill.style.width = `${pct}%`;
+      progTrack.appendChild(progFill);
+
+      bar.append(barTop, progTrack);
+      host.appendChild(bar);
+
+      if (state.queue.length === 0) {
+        const doneBox = document.createElement("div");
+        doneBox.className = "glass-panel text-center space-y-3 py-6";
+        const dh = document.createElement("h2");
+        dh.className = "m-0 text-xl text-[var(--good)]";
+        dh.textContent = t("learnFlashDoneTitle", lang);
+        const dp = document.createElement("p");
+        dp.className = "text-sm text-[var(--muted)] m-0";
+        dp.textContent = t("learnFlashDoneDesc", lang, { n: state.total });
+        const dActs = document.createElement("div");
+        dActs.className = "flex flex-wrap justify-center gap-2 pt-1";
+        const againBtn = document.createElement("button");
+        againBtn.type = "button";
+        againBtn.className = "btn-secondary";
+        againBtn.textContent = t("learnFlashRestart", lang);
+        againBtn.addEventListener("click", () => {
+          state.queue = items.map((c) => c.key);
+          state.mastered.clear();
+          state.flipped = false;
+          renderDeckBody();
+        });
+        dActs.appendChild(againBtn);
+        if (onTakeTest) {
+          const tBtn = document.createElement("button");
+          tBtn.type = "button";
+          tBtn.className = "btn-primary";
+          tBtn.textContent = t("capTestBtn", lang);
+          tBtn.addEventListener("click", onTakeTest);
+          dActs.appendChild(tBtn);
+        }
+        doneBox.append(dh, dp, dActs);
+        host.appendChild(doneBox);
+        return;
+      }
+
+      const curKey = state.queue[0];
+      const card = byKey.get(curKey);
+      if (!card) return;
+
+      const cardStage = document.createElement("div");
+      cardStage.className = `flashcard-stage ${state.flipped ? "is-revealed" : ""}`;
+      cardStage.tabIndex = 0;
+      cardStage.setAttribute("role", "button");
+      cardStage.addEventListener("click", () => {
+        state.flipped = !state.flipped;
+        renderDeckBody();
+      });
+
+      const showFlagOnFront =
+        Boolean(card.flagCode) && !(state.reverse && topic === "flag");
+      const showFlagOnBack = Boolean(card.flagCode) && state.reverse && topic === "flag";
+
+      if (showFlagOnFront && card.flagCode) {
+        cardStage.appendChild(
+          renderFlagImgOrEmoji(
+            card.flagCode,
+            card.flagName || "",
+            topic === "flag" ? "flag-img-lg" : "flag-thumb"
+          )
+        );
+      } else if (card.badgeText && !state.flipped) {
+        const chip = document.createElement("span");
+        chip.className = "code-chip";
+        chip.textContent = card.badgeText;
+        cardStage.appendChild(chip);
+      }
+
+      const frontTitle = document.createElement("div");
+      frontTitle.className =
+        topic === "ac" && !state.reverse ? "score-hero m-0" : "text-2xl font-bold";
+      frontTitle.style.fontFamily = "var(--font-disp)";
+      frontTitle.textContent = card.frontTitle;
+      cardStage.appendChild(frontTitle);
+
+      if (card.frontSub) {
+        const frontSub = document.createElement("div");
+        frontSub.className = "text-xs text-[var(--muted)]";
+        frontSub.textContent = card.frontSub;
+        cardStage.appendChild(frontSub);
+      }
+
+      if (card.accuracyText) {
+        const acc = document.createElement("div");
+        acc.className = "text-xs font-semibold text-[var(--accent)] tabular-nums";
+        acc.textContent = card.accuracyText;
+        cardStage.appendChild(acc);
+      }
+
+      if (!state.flipped) {
+        const tapHint = document.createElement("div");
+        tapHint.className = "text-xs font-semibold text-[var(--accent)] mt-2";
+        tapHint.textContent = t("learnFlashTapReveal", lang);
+        cardStage.appendChild(tapHint);
+      } else {
+        const divider = document.createElement("div");
+        divider.className = "w-full max-w-md border-t border-[var(--line)] pt-3 mt-1 space-y-2";
+
+        if (showFlagOnBack && card.flagCode) {
+          const fw = document.createElement("div");
+          fw.className = "flex justify-center";
+          fw.appendChild(renderFlagImgOrEmoji(card.flagCode, card.flagName || "", "flag-img-lg"));
+          divider.appendChild(fw);
+        }
+
+        const ansMain = document.createElement("div");
+        ansMain.className = "text-2xl font-bold text-[var(--accent)]";
+        ansMain.style.fontFamily = "var(--font-disp)";
+        ansMain.textContent = card.backTitle;
+        divider.appendChild(ansMain);
+
+        if (card.backSub) {
+          const ansSub = document.createElement("div");
+          ansSub.className = "text-sm font-semibold text-[var(--ink)]";
+          ansSub.textContent = card.backSub;
+          divider.appendChild(ansSub);
+        }
+
+        if (card.tip) {
+          const tipP = document.createElement("p");
+          tipP.className = "text-xs text-[var(--muted)] m-0 max-w-md mx-auto";
+          tipP.textContent = card.tip;
+          divider.appendChild(tipP);
+        }
+
+        if (card.usStateId) {
+          const mini = buildAreaCodeMapSlot(new Set([card.usStateId]), this.useAcGeoMap, {
+            lang,
+            mini: true,
+            dimNonLit: true,
+            hideTerritories: topic === "us",
+          });
+          mini.className = `${mini.className} mx-auto mt-2`;
+          divider.appendChild(mini);
+        }
+
+        cardStage.appendChild(divider);
+      }
+      host.appendChild(cardStage);
+
+      const actionRow = document.createElement("div");
+      actionRow.className = "flex flex-wrap items-center justify-center gap-3";
+
+      const markAgain = () => {
+        const cur = state.queue.shift();
+        if (cur !== undefined) {
+          const insertAt = Math.min(state.queue.length, 2);
+          state.queue.splice(insertAt, 0, cur);
+        }
+        state.flipped = false;
+        renderDeckBody();
+      };
+      const markGotIt = () => {
+        const cur = state.queue.shift();
+        if (cur !== undefined) state.mastered.add(cur);
+        state.flipped = false;
+        renderDeckBody();
+      };
+
+      const bAgain = document.createElement("button");
+      bAgain.type = "button";
+      bAgain.className = "btn-secondary";
+      bAgain.textContent = t("learnFlashAgain", lang);
+      bAgain.disabled = !state.flipped;
+      bAgain.addEventListener("click", markAgain);
+
+      const bGotIt = document.createElement("button");
+      bGotIt.type = "button";
+      bGotIt.className = "btn-primary";
+      bGotIt.textContent = t("learnFlashGotIt", lang);
+      bGotIt.disabled = !state.flipped;
+      bGotIt.addEventListener("click", markGotIt);
+
+      actionRow.append(bAgain, bGotIt);
+      host.appendChild(actionRow);
+
+      const kbHint = document.createElement("div");
+      kbHint.className = "text-center text-xs text-[var(--muted)]";
+      kbHint.textContent = t("learnFlashShortcutHint", lang);
+      host.appendChild(kbHint);
+
+      this.detachFlashKeys();
+      this.flashKeyHandler = (e: KeyboardEvent) => {
+        if (!host.isConnected) {
+          this.detachFlashKeys();
+          return;
+        }
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+        if (e.code === "Space" || e.key === " ") {
+          e.preventDefault();
+          state.flipped = !state.flipped;
+          renderDeckBody();
+        } else if ((e.key === "1" || e.key === "ArrowLeft") && state.flipped) {
+          e.preventDefault();
+          markAgain();
+        } else if ((e.key === "2" || e.key === "ArrowRight") && state.flipped) {
+          e.preventDefault();
+          markGotIt();
+        }
+      };
+      window.addEventListener("keydown", this.flashKeyHandler);
+    };
+
+    renderDeckBody();
+  }
+
+  private renderWeakSpotsDeckView(lang: Lang): void {
+    const top = document.createElement("div");
+    top.className = "flex flex-wrap items-center justify-between gap-2 mb-3";
+    const back = document.createElement("button");
+    back.type = "button";
+    back.className = "btn-secondary btn-sm";
+    back.textContent = t("btnBackToLessons", lang);
+    back.addEventListener("click", () => {
+      this.weakDeckActive = false;
+      this.deckState = null;
+      this.render();
+    });
+    const title = document.createElement("h1");
+    title.className = "m-0 text-xl";
+    title.textContent = t("learnWeakSpotsTitle", lang);
+    top.append(back, title);
+    this.root.appendChild(top);
+
+    const sub = document.createElement("p");
+    sub.className = "text-xs text-[var(--muted)] mt-0 mb-3";
+    sub.textContent = t("learnWeakSpotsSub", lang);
+    this.root.appendChild(sub);
+
+    const keys = this.getWeakKeys(this.topic);
+    if (keys.length === 0) {
+      this.weakDeckActive = false;
+      this.render();
+      return;
+    }
+
+    const deckId = `weak:${this.topic}:${keys.join(",")}`;
+    this.renderFlashcardDeck(
+      deckId,
+      this.topic,
+      (rev) => {
+        if (this.topic === "us") return this.buildUsFlashCards(keys, lang, rev);
+        if (this.topic === "ac") return this.buildAcFlashCards(keys, lang, rev);
+        return this.buildCountryFlashCards(keys, this.topic, lang, rev);
+      },
+      lang
+    );
+  }
+
   render(): void {
     this.destroyMap();
     const lang = this.cb.getLang();
     this.root.replaceChildren();
 
+    if (this.weakDeckActive) {
+      this.renderWeakSpotsDeckView(lang);
+      return;
+    }
     if (this.topic === "ac" && this.activeAcLesson) {
       this.renderAreaCodeLessonView(this.activeAcLesson, lang);
       return;
@@ -322,15 +1297,7 @@ export class LearnController {
         this.renderLessonView(this.activeLesson, lang);
         return;
       }
-      if (
-        this.topic === "cap" ||
-        this.topic === "curr" ||
-        this.topic === "dial" ||
-        this.topic === "lang" ||
-        this.topic === "tld" ||
-        this.topic === "drive" ||
-        this.topic === "sub"
-      ) {
+      if (isFactTopic(this.topic)) {
         this.renderFactsStudyView(this.activeLesson, this.topic, lang);
         return;
       }
@@ -371,6 +1338,7 @@ export class LearnController {
     this.root.appendChild(head);
 
     this.renderTopicTabs(lang);
+    this.root.appendChild(this.buildCourseSummaryBar(this.topic, lang));
     if (masteredRegs === ALL_REGIONS.length) this.appendMasteryBanner(lang, this.topic);
 
     const chips = document.createElement("div");
@@ -524,7 +1492,7 @@ export class LearnController {
       topRow.append(badge, title);
 
       const metaDiv = document.createElement("div");
-      metaDiv.className = "text-xs text-[var(--muted)]";
+      metaDiv.className = "text-xs text-[var(--muted)] tabular-nums";
       metaDiv.textContent = `${t("learnLessonCountries", lang, { n: lesson.codes.length })} · ${statusText}`;
       card.append(topRow, metaDiv);
 
@@ -542,6 +1510,7 @@ export class LearnController {
         this.activeLesson = lesson;
         this.selectedCode = lesson.codes[0] || null;
         this.showSelectedDetails = false;
+        this.deckState = null;
         if (this.selectedCode) {
           (isFlag ? this.flagStudied : this.studied).add(this.selectedCode);
         }
@@ -633,18 +1602,16 @@ export class LearnController {
     });
   }
 
-  private renderFactsCourseOverview(
-    topic: "cap" | "curr" | "dial" | "lang" | "tld" | "drive" | "sub",
-    lang: Lang
-  ): void {
+  private renderFactsCourseOverview(topic: CountryFactTopic, lang: Lang): void {
     const listMode = this.cb.getListMode();
-    const getProg = () => {
-      if (topic === "cap") return getCapitalsLearn();
-      if (topic === "curr") return getCurrencyLearn();
-      if (topic === "dial" || topic === "lang") return getDialLangLearn();
-      return getGeoFactsLearn();
-    };
-    const prog = getProg();
+    const prog =
+      topic === "cap"
+        ? getCapitalsLearn()
+        : topic === "curr"
+          ? getCurrencyLearn()
+          : topic === "dial" || topic === "lang"
+            ? getDialLangLearn()
+            : getGeoFactsLearn();
     const isPrefixed =
       topic === "dial" ||
       topic === "lang" ||
@@ -684,6 +1651,7 @@ export class LearnController {
     this.root.appendChild(head);
 
     this.renderTopicTabs(lang);
+    this.root.appendChild(this.buildCourseSummaryBar(topic, lang));
     if (masteredRegs === ALL_REGIONS.length) this.appendMasteryBanner(lang, topic);
 
     const chips = document.createElement("div");
@@ -747,7 +1715,7 @@ export class LearnController {
       topRow.append(badge, title);
 
       const metaDiv = document.createElement("div");
-      metaDiv.className = "text-xs text-[var(--muted)] mb-3";
+      metaDiv.className = "text-xs text-[var(--muted)] mb-3 tabular-nums";
       metaDiv.textContent = `${t("learnLessonCountries", lang, { n: l.codes.length })} · ${status}`;
       card.append(topRow, metaDiv);
 
@@ -759,7 +1727,9 @@ export class LearnController {
       stBtn.textContent = t("capStudyBtn", lang);
       stBtn.addEventListener("click", () => {
         this.activeLesson = l;
+        this.selectedCode = l.codes[0] || null;
         this.revealedCodes.clear();
+        this.deckState = null;
         this.cb.mascot.say("lessonOpen");
         this.render();
       });
@@ -837,6 +1807,7 @@ export class LearnController {
     this.root.appendChild(head);
 
     this.renderTopicTabs(lang);
+    this.root.appendChild(this.buildCourseSummaryBar("ac", lang));
     if (masteredRegs === AC_REGIONS.length) this.appendMasteryBanner(lang, "ac");
 
     this.root.appendChild(
@@ -963,8 +1934,7 @@ export class LearnController {
         b.addEventListener("click", () => {
           this.activeAcLesson = l;
           this.revealedAcStates.clear();
-          this.flashIdx = 0;
-          this.flashRevealed = false;
+          this.deckState = null;
           this.cb.mascot.say("lessonOpen");
           this.render();
         });
@@ -1032,146 +2002,168 @@ export class LearnController {
     backBtn.textContent = t("btnBackToLessons", lang);
     backBtn.addEventListener("click", () => {
       this.activeLesson = null;
+      this.deckState = null;
       this.render();
     });
     const title = document.createElement("h1");
     title.className = "m-0 text-xl";
     title.textContent = lang === "ja" ? lesson.ja : lesson.en;
-    top.append(backBtn, title);
+    top.append(backBtn, title, this.buildStudyModeToggle(lang));
     this.root.appendChild(top);
 
-    const controlsBar = document.createElement("div");
-    controlsBar.className = "flex flex-wrap items-center justify-between gap-2 mb-3";
-    const coverLbl = document.createElement("label");
-    coverLbl.className = "choice-chip";
-    const coverCb = document.createElement("input");
-    coverCb.type = "checkbox";
-    coverCb.checked = this.coverFlagNames;
-    coverCb.addEventListener("change", () => {
-      this.coverFlagNames = coverCb.checked;
-      this.revealedFlagNames.clear();
-      syncAll();
-    });
-    const coverSpan = document.createElement("span");
-    coverSpan.textContent = t("learnHideNames", lang);
-    coverLbl.append(coverCb, coverSpan);
-    controlsBar.append(coverLbl);
-    this.root.appendChild(controlsBar);
+    const startLessonTest = () => {
+      this.cb.onStartTest({
+        kind: "lesson",
+        id: lesson.id,
+        region: lesson.region,
+        codes: lesson.codes,
+        game: this.flagTestFormat,
+        mode: "flag",
+      });
+    };
 
-    const spotlight = document.createElement("div");
-    spotlight.className = "glass-panel mb-4";
-    this.root.appendChild(spotlight);
-
-    const grid = document.createElement("div");
-    grid.className = "learn-flag-grid mb-4";
-    this.root.appendChild(grid);
-
-    const renderSpotlight = () => {
-      spotlight.replaceChildren();
-      const code = this.selectedCode || lesson.codes[0];
-      const c = COUNTRY_BY_CODE[code];
-      if (!c) return;
-      const idx = lesson.codes.indexOf(code);
-      const isHidden = this.coverFlagNames && !this.revealedFlagNames.has(code);
-      const revealThis = () => {
-        this.revealedFlagNames.add(code);
+    if (this.studyMode === "flashcards") {
+      this.renderFlashcardDeck(
+        `flag:${lesson.id}`,
+        "flag",
+        (rev) => this.buildCountryFlashCards(lesson.codes, "flag", lang, rev),
+        lang,
+        startLessonTest
+      );
+    } else {
+      const controlsBar = document.createElement("div");
+      controlsBar.className = "flex flex-wrap items-center justify-between gap-2 mb-3";
+      const coverLbl = document.createElement("label");
+      coverLbl.className = "choice-chip";
+      const coverCb = document.createElement("input");
+      coverCb.type = "checkbox";
+      coverCb.checked = this.coverFlagNames;
+      coverCb.addEventListener("change", () => {
+        this.coverFlagNames = coverCb.checked;
+        this.revealedFlagNames.clear();
         syncAll();
+      });
+      const coverSpan = document.createElement("span");
+      coverSpan.textContent = t("learnHideNames", lang);
+      coverLbl.append(coverCb, coverSpan);
+      controlsBar.append(coverLbl);
+      this.root.appendChild(controlsBar);
+
+      const spotlight = document.createElement("div");
+      spotlight.className = "glass-panel mb-4";
+      this.root.appendChild(spotlight);
+
+      const grid = document.createElement("div");
+      grid.className = "learn-flag-grid mb-4";
+      this.root.appendChild(grid);
+
+      const renderSpotlight = () => {
+        spotlight.replaceChildren();
+        const code = this.selectedCode || lesson.codes[0];
+        const c = COUNTRY_BY_CODE[code];
+        if (!c) return;
+        const idx = lesson.codes.indexOf(code);
+        const isHidden = this.coverFlagNames && !this.revealedFlagNames.has(code);
+        const revealThis = () => {
+          this.revealedFlagNames.add(code);
+          syncAll();
+        };
+
+        const stage = document.createElement("div");
+        stage.className = `flag-stage mb-3 ${isHidden ? "cursor-pointer" : ""}`;
+        stage.appendChild(renderFlagImgOrEmoji(c.code, c.name, "flag-img-lg"));
+        if (isHidden) stage.addEventListener("click", revealThis);
+        spotlight.appendChild(stage);
+
+        const detailsBtn = document.createElement("div");
+        detailsBtn.className = `rounded-xl p-3 mb-3 transition-colors ${isHidden ? "bg-white/45 border border-dashed border-[rgba(115,32,12,0.4)] cursor-pointer" : ""} ${!isHidden ? "revealed" : ""}`;
+        if (isHidden) {
+          const hint = document.createElement("div");
+          hint.className = "text-xs font-semibold text-[var(--accent)] mb-1.5";
+          hint.textContent = t("learnDetailsHidden", lang);
+          detailsBtn.appendChild(hint);
+          detailsBtn.addEventListener("click", revealThis);
+        }
+        const primary = document.createElement("div");
+        primary.className = `text-xl font-bold ${isHidden ? "flag-name-blur" : ""}`;
+        primary.textContent = countryDisplayName(c, lang);
+        const secondary = document.createElement("div");
+        secondary.className = `text-xs text-[var(--muted)] ${isHidden ? "flag-name-blur" : ""}`;
+        secondary.textContent = isGdpLessonId(lesson.id)
+          ? `${lang === "ja" ? c.name : c.ja} · ${t("atlasFactGdp", lang)}: ${formatGdpUsd(getCountryGdpB(c.code), lang)}`
+          : lang === "ja"
+            ? c.name
+            : c.ja;
+        const tip = document.createElement("p");
+        tip.className = `text-sm mb-0 mt-2 ${isHidden ? "flag-name-blur" : ""}`;
+        tip.textContent = countryTip(c, lang);
+        detailsBtn.append(primary, secondary, tip);
+        spotlight.appendChild(detailsBtn);
+
+        const nav = document.createElement("div");
+        nav.className = "flex flex-wrap gap-2";
+        const prevBtn = document.createElement("button");
+        prevBtn.type = "button";
+        prevBtn.className = "btn-secondary btn-sm";
+        prevBtn.textContent = t("btnPrev", lang);
+        prevBtn.disabled = idx <= 0;
+        prevBtn.addEventListener("click", () => {
+          if (idx > 0) selectCode(lesson.codes[idx - 1]);
+        });
+        const nextBtn = document.createElement("button");
+        nextBtn.type = "button";
+        nextBtn.className = "btn-secondary btn-sm";
+        nextBtn.textContent = t("btnNext", lang);
+        nextBtn.disabled = idx >= lesson.codes.length - 1;
+        nextBtn.addEventListener("click", () => {
+          if (idx < lesson.codes.length - 1) selectCode(lesson.codes[idx + 1]);
+        });
+        nav.append(prevBtn, nextBtn);
+        spotlight.appendChild(nav);
       };
 
-      const stage = document.createElement("div");
-      stage.className = `flag-stage mb-3 ${isHidden ? "cursor-pointer" : ""}`;
-      stage.appendChild(renderFlagImgOrEmoji(c.code, c.name, "flag-img-lg"));
-      if (isHidden) stage.addEventListener("click", revealThis);
-      spotlight.appendChild(stage);
+      const renderGrid = () => {
+        grid.replaceChildren();
+        for (const code of lesson.codes) {
+          const c = COUNTRY_BY_CODE[code];
+          if (!c) continue;
+          const isSelected = code === this.selectedCode;
+          const isRevealed = !this.coverFlagNames || this.revealedFlagNames.has(code);
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = `learn-flag-btn ${isSelected ? "active" : ""} ${isRevealed ? "revealed" : ""}`;
+          btn.appendChild(renderFlagImgOrEmoji(code, c.name, "flag-thumb"));
+          const nm = document.createElement("span");
+          nm.className = this.coverFlagNames ? "flag-name-blur" : "";
+          nm.appendChild(document.createTextNode(countryDisplayName(c, lang)));
+          const tick = document.createElement("span");
+          tick.className = "study-tick text-[var(--good)] font-bold";
+          tick.textContent = this.flagStudied.has(code) ? " ✓" : "";
+          nm.appendChild(tick);
+          btn.appendChild(nm);
+          btn.addEventListener("click", () => {
+            if (this.coverFlagNames && this.selectedCode === code && !this.revealedFlagNames.has(code)) {
+              this.revealedFlagNames.add(code);
+              syncAll();
+            } else {
+              selectCode(code);
+            }
+          });
+          grid.appendChild(btn);
+        }
+      };
 
-      const detailsBtn = document.createElement("div");
-      detailsBtn.className = `rounded-xl p-3 mb-3 transition-colors ${isHidden ? "bg-white/45 border border-dashed border-[rgba(115,32,12,0.4)] cursor-pointer" : ""} ${!isHidden ? "revealed" : ""}`;
-      if (isHidden) {
-        const hint = document.createElement("div");
-        hint.className = "text-xs font-semibold text-[var(--accent)] mb-1.5";
-        hint.textContent = t("learnDetailsHidden", lang);
-        detailsBtn.appendChild(hint);
-        detailsBtn.addEventListener("click", revealThis);
-      }
-      const primary = document.createElement("div");
-      primary.className = `text-xl font-bold ${isHidden ? "flag-name-blur" : ""}`;
-      primary.textContent = countryDisplayName(c, lang);
-      const secondary = document.createElement("div");
-      secondary.className = `text-xs text-[var(--muted)] ${isHidden ? "flag-name-blur" : ""}`;
-      secondary.textContent = isGdpLessonId(lesson.id)
-        ? `${lang === "ja" ? c.name : c.ja} · ${t("atlasFactGdp", lang)}: ${formatGdpUsd(getCountryGdpB(c.code), lang)}`
-        : lang === "ja"
-          ? c.name
-          : c.ja;
-      const tip = document.createElement("p");
-      tip.className = `text-sm mb-0 mt-2 ${isHidden ? "flag-name-blur" : ""}`;
-      tip.textContent = countryTip(c, lang);
-      detailsBtn.append(primary, secondary, tip);
-      spotlight.appendChild(detailsBtn);
-
-      const nav = document.createElement("div");
-      nav.className = "flex flex-wrap gap-2";
-      const prevBtn = document.createElement("button");
-      prevBtn.type = "button";
-      prevBtn.className = "btn-secondary btn-sm";
-      prevBtn.textContent = t("btnPrev", lang);
-      prevBtn.disabled = idx <= 0;
-      prevBtn.addEventListener("click", () => {
-        if (idx > 0) selectCode(lesson.codes[idx - 1]);
-      });
-      const nextBtn = document.createElement("button");
-      nextBtn.type = "button";
-      nextBtn.className = "btn-secondary btn-sm";
-      nextBtn.textContent = t("btnNext", lang);
-      nextBtn.disabled = idx >= lesson.codes.length - 1;
-      nextBtn.addEventListener("click", () => {
-        if (idx < lesson.codes.length - 1) selectCode(lesson.codes[idx + 1]);
-      });
-      nav.append(prevBtn, nextBtn);
-      spotlight.appendChild(nav);
-    };
-
-    const renderGrid = () => {
-      grid.replaceChildren();
-      for (const code of lesson.codes) {
-        const c = COUNTRY_BY_CODE[code];
-        if (!c) continue;
-        const isSelected = code === this.selectedCode;
-        const isRevealed = !this.coverFlagNames || this.revealedFlagNames.has(code);
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = `learn-flag-btn ${isSelected ? "active" : ""} ${isRevealed ? "revealed" : ""}`;
-        btn.appendChild(renderFlagImgOrEmoji(code, c.name, "flag-thumb"));
-        const nm = document.createElement("span");
-        nm.className = this.coverFlagNames ? "flag-name-blur" : "";
-        nm.appendChild(document.createTextNode(countryDisplayName(c, lang)));
-        const tick = document.createElement("span");
-        tick.className = "study-tick text-[var(--good)] font-bold";
-        tick.textContent = this.flagStudied.has(code) ? " ✓" : "";
-        nm.appendChild(tick);
-        btn.appendChild(nm);
-        btn.addEventListener("click", () => {
-          if (this.coverFlagNames && this.selectedCode === code && !this.revealedFlagNames.has(code)) {
-            this.revealedFlagNames.add(code);
-            syncAll();
-          } else {
-            selectCode(code);
-          }
-        });
-        grid.appendChild(btn);
-      }
-    };
-
-    const selectCode = (code: string) => {
-      this.selectedCode = code;
-      this.flagStudied.add(code);
+      const selectCode = (code: string) => {
+        this.selectedCode = code;
+        this.flagStudied.add(code);
+        syncAll();
+      };
+      const syncAll = () => {
+        renderSpotlight();
+        renderGrid();
+      };
       syncAll();
-    };
-    const syncAll = () => {
-      renderSpotlight();
-      renderGrid();
-    };
-    syncAll();
+    }
 
     const testBox = document.createElement("div");
     testBox.className = "glass-panel";
@@ -1203,16 +2195,7 @@ export class LearnController {
     goBtn.type = "button";
     goBtn.className = "btn-primary";
     goBtn.textContent = t("btnTakeMiniTest", lang);
-    goBtn.addEventListener("click", () => {
-      this.cb.onStartTest({
-        kind: "lesson",
-        id: lesson.id,
-        region: lesson.region,
-        codes: lesson.codes,
-        game: this.flagTestFormat,
-        mode: "flag",
-      });
-    });
+    goBtn.addEventListener("click", startLessonTest);
     testBox.appendChild(goBtn);
     this.root.appendChild(testBox);
   }
@@ -1226,165 +2209,198 @@ export class LearnController {
     backBtn.textContent = t("btnBackToLessons", lang);
     backBtn.addEventListener("click", () => {
       this.activeLesson = null;
+      this.deckState = null;
       this.render();
     });
     const title = document.createElement("h1");
     title.className = "m-0 text-xl";
     title.textContent = lang === "ja" ? lesson.ja : lesson.en;
-    top.append(backBtn, title);
+    top.append(backBtn, title, this.buildStudyModeToggle(lang));
     this.root.appendChild(top);
 
-    if (WORLD.loaded) {
-      const mapBox = document.createElement("div");
-      mapBox.className = "mb-4";
-      this.root.appendChild(mapBox);
-      this.mapView = new MapView({
-        container: mapBox,
-        style: this.cb.getMapStyle(),
-        onStyleChange: (s) => this.cb.setMapStyle(s),
-        onSatFail: () => this.cb.mascot.say("satFail"),
+    const startLessonTest = () => {
+      const selectedGame =
+        !WORLD.loaded && this.testFormat === "click" ? "type" : this.testFormat;
+      this.cb.onStartTest({
+        kind: "lesson",
+        id: lesson.id,
+        region: lesson.region,
+        codes: lesson.codes,
+        game: selectedGame,
+        mode: "map",
       });
-      if (this.selectedCode && WORLD.shapes[this.selectedCode]) {
-        this.mapView.show(this.selectedCode, false, lesson.codes);
-      } else {
-        this.mapView.showRegion(lesson.codes, undefined, "learn");
-      }
-    }
-
-    const grid = document.createElement("div");
-    grid.className = "learn-flag-grid mb-4";
-    const infoBox = document.createElement("div");
-    infoBox.className = "glass-panel mb-4";
-
-    const renderInfo = () => {
-      infoBox.replaceChildren();
-      const code = this.selectedCode || lesson.codes[0];
-      const c = COUNTRY_BY_CODE[code];
-      if (!c) return;
-      const f = COUNTRY_FACTS[code];
-      const idx = lesson.codes.indexOf(code);
-
-      const hdr = document.createElement("div");
-      hdr.className = "flex flex-wrap items-center justify-between gap-3 mb-3";
-      const hdrLeft = document.createElement("div");
-      hdrLeft.className = "flex items-center gap-3";
-      hdrLeft.appendChild(renderFlagImgOrEmoji(c.code, c.name, "flag-thumb"));
-      const txt = document.createElement("div");
-      const primary = document.createElement("div");
-      primary.className = "text-lg font-bold";
-      primary.textContent = countryDisplayName(c, lang);
-      const secondary = document.createElement("div");
-      secondary.className = "text-xs text-[var(--muted)]";
-      secondary.textContent = lang === "ja" ? c.name : c.ja;
-      txt.append(primary, secondary);
-      hdrLeft.appendChild(txt);
-
-      const toggleDetailsBtn = document.createElement("button");
-      toggleDetailsBtn.type = "button";
-      toggleDetailsBtn.className = "btn-secondary btn-sm";
-      toggleDetailsBtn.textContent = this.showSelectedDetails
-        ? t("learnHideDetails", lang)
-        : t("learnShowDetails", lang);
-      toggleDetailsBtn.addEventListener("click", () => {
-        this.showSelectedDetails = !this.showSelectedDetails;
-        renderInfo();
-      });
-      hdr.append(hdrLeft, toggleDetailsBtn);
-      infoBox.appendChild(hdr);
-
-      if (this.showSelectedDetails) {
-        const detBox = document.createElement("div");
-        detBox.className = "mb-3 pt-2.5 border-t border-[var(--line)] space-y-2";
-        const tip = document.createElement("p");
-        tip.className = "text-sm m-0";
-        tip.textContent = countryTip(c, lang);
-        detBox.appendChild(tip);
-        const parts = [
-          `${t("atlasFactCapital", lang)}: ${lang === "ja" ? c.capJa : c.capEn}`,
-          `${t("atlasFactGdp", lang)}: ${formatGdpUsd(getCountryGdpB(c.code), lang)}`,
-        ];
-        if (f) {
-          parts.push(
-            `${lang === "ja" ? f.currencyJa : f.currencyEn} (${f.currencyCode})`
-          );
-          parts.push(f.dialCode);
-        }
-        const factsLine = document.createElement("div");
-        factsLine.className = "text-xs text-[var(--muted)] tabular-nums";
-        factsLine.textContent = parts.join(" · ");
-        detBox.appendChild(factsLine);
-        infoBox.appendChild(detBox);
-      }
-
-      const nav = document.createElement("div");
-      nav.className = "flex flex-wrap gap-2";
-      const prevBtn = document.createElement("button");
-      prevBtn.type = "button";
-      prevBtn.className = "btn-secondary btn-sm";
-      prevBtn.textContent = t("btnPrev", lang);
-      prevBtn.disabled = idx <= 0;
-      prevBtn.addEventListener("click", () => {
-        if (idx > 0) updateSelection(lesson.codes[idx - 1], true);
-      });
-      const nextBtn = document.createElement("button");
-      nextBtn.type = "button";
-      nextBtn.className = "btn-secondary btn-sm";
-      nextBtn.textContent = t("btnNext", lang);
-      nextBtn.disabled = idx >= lesson.codes.length - 1;
-      nextBtn.addEventListener("click", () => {
-        if (idx < lesson.codes.length - 1) updateSelection(lesson.codes[idx + 1], true);
-      });
-      const wholeBtn = document.createElement("button");
-      wholeBtn.type = "button";
-      wholeBtn.className = "btn-secondary btn-sm";
-      wholeBtn.textContent = t("btnWholeLesson", lang);
-      wholeBtn.addEventListener("click", () => {
-        this.mapView?.showRegion(lesson.codes, undefined, "learn");
-      });
-      nav.append(prevBtn, nextBtn, wholeBtn);
-      infoBox.appendChild(nav);
     };
 
-    const updateSelection = (code: string, glide = true) => {
-      this.selectedCode = code;
-      this.showSelectedDetails = false;
-      if (code) this.studied.add(code);
-      Array.from(grid.children).forEach((btn, idx) => {
-        const cCode = lesson.codes[idx];
-        btn.classList.toggle("active", cCode === this.selectedCode);
-        const tick = btn.querySelector(".study-tick");
-        if (tick) tick.textContent = this.studied.has(cCode) ? " ✓" : "";
-      });
-      if (this.mapView) {
-        if (code && WORLD.shapes[code]) {
-          this.mapView.show(code, glide ? "direct" : false, lesson.codes);
+    if (this.studyMode === "flashcards") {
+      this.renderFlashcardDeck(
+        `map:${lesson.id}`,
+        "map",
+        (rev) => this.buildCountryFlashCards(lesson.codes, "map", lang, rev),
+        lang,
+        startLessonTest
+      );
+    } else {
+      const grid = document.createElement("div");
+      grid.className = "learn-flag-grid mb-4";
+      const infoBox = document.createElement("div");
+      infoBox.className = "glass-panel mb-4";
+
+      const renderInfo = () => {
+        infoBox.replaceChildren();
+        const code = this.selectedCode || lesson.codes[0];
+        const c = COUNTRY_BY_CODE[code];
+        if (!c) return;
+        const f = COUNTRY_FACTS[code];
+        const idx = lesson.codes.indexOf(code);
+
+        const hdr = document.createElement("div");
+        hdr.className = "flex flex-wrap items-center justify-between gap-3 mb-3";
+        const hdrLeft = document.createElement("div");
+        hdrLeft.className = "flex items-center gap-3";
+        hdrLeft.appendChild(renderFlagImgOrEmoji(c.code, c.name, "flag-thumb"));
+        const txt = document.createElement("div");
+        const primary = document.createElement("div");
+        primary.className = "text-lg font-bold";
+        primary.textContent = countryDisplayName(c, lang);
+        const secondary = document.createElement("div");
+        secondary.className = "text-xs text-[var(--muted)]";
+        const accText = this.formatAccuracy(c.code, "map", lang);
+        secondary.textContent = accText
+          ? `${lang === "ja" ? c.name : c.ja} · ${accText}`
+          : lang === "ja"
+            ? c.name
+            : c.ja;
+        txt.append(primary, secondary);
+        hdrLeft.appendChild(txt);
+
+        const toggleDetailsBtn = document.createElement("button");
+        toggleDetailsBtn.type = "button";
+        toggleDetailsBtn.className = "btn-secondary btn-sm";
+        toggleDetailsBtn.textContent = this.showSelectedDetails
+          ? t("learnHideDetails", lang)
+          : t("learnShowDetails", lang);
+        toggleDetailsBtn.addEventListener("click", () => {
+          this.showSelectedDetails = !this.showSelectedDetails;
+          renderInfo();
+        });
+        hdr.append(hdrLeft, toggleDetailsBtn);
+        infoBox.appendChild(hdr);
+
+        if (this.showSelectedDetails) {
+          const detBox = document.createElement("div");
+          detBox.className = "mb-3 pt-2.5 border-t border-[var(--line)] space-y-2";
+          const tip = document.createElement("p");
+          tip.className = "text-sm m-0";
+          tip.textContent = countryTip(c, lang);
+          detBox.appendChild(tip);
+          const parts = [
+            `${t("atlasFactCapital", lang)}: ${lang === "ja" ? c.capJa : c.capEn}`,
+            `${t("atlasFactGdp", lang)}: ${formatGdpUsd(getCountryGdpB(c.code), lang)}`,
+          ];
+          if (f) {
+            parts.push(`${lang === "ja" ? f.currencyJa : f.currencyEn} (${f.currencyCode})`);
+            parts.push(f.dialCode);
+          }
+          const factsLine = document.createElement("div");
+          factsLine.className = "text-xs text-[var(--muted)] tabular-nums";
+          factsLine.textContent = parts.join(" · ");
+          detBox.appendChild(factsLine);
+          infoBox.appendChild(detBox);
+        }
+
+        const nav = document.createElement("div");
+        nav.className = "flex flex-wrap gap-2";
+        const prevBtn = document.createElement("button");
+        prevBtn.type = "button";
+        prevBtn.className = "btn-secondary btn-sm";
+        prevBtn.textContent = t("btnPrev", lang);
+        prevBtn.disabled = idx <= 0;
+        prevBtn.addEventListener("click", () => {
+          if (idx > 0) updateSelection(lesson.codes[idx - 1], true);
+        });
+        const nextBtn = document.createElement("button");
+        nextBtn.type = "button";
+        nextBtn.className = "btn-secondary btn-sm";
+        nextBtn.textContent = t("btnNext", lang);
+        nextBtn.disabled = idx >= lesson.codes.length - 1;
+        nextBtn.addEventListener("click", () => {
+          if (idx < lesson.codes.length - 1) updateSelection(lesson.codes[idx + 1], true);
+        });
+        const wholeBtn = document.createElement("button");
+        wholeBtn.type = "button";
+        wholeBtn.className = "btn-secondary btn-sm";
+        wholeBtn.textContent = t("btnWholeLesson", lang);
+        wholeBtn.addEventListener("click", () => {
+          this.mapView?.showRegion(lesson.codes, undefined, "learn");
+        });
+        nav.append(prevBtn, nextBtn, wholeBtn);
+        infoBox.appendChild(nav);
+      };
+
+      const updateSelection = (code: string, glide = true) => {
+        this.selectedCode = code;
+        this.showSelectedDetails = false;
+        if (code) this.studied.add(code);
+        Array.from(grid.children).forEach((btn, idx) => {
+          const cCode = lesson.codes[idx];
+          btn.classList.toggle("active", cCode === this.selectedCode);
+          const tick = btn.querySelector(".study-tick");
+          if (tick) tick.textContent = this.studied.has(cCode) ? " ✓" : "";
+        });
+        if (this.mapView) {
+          if (code && WORLD.shapes[code]) {
+            this.mapView.show(code, glide ? "direct" : false, lesson.codes);
+          } else {
+            this.mapView.showRegion(lesson.codes, undefined, "learn");
+          }
+        }
+        renderInfo();
+      };
+
+      if (WORLD.loaded) {
+        const mapBox = document.createElement("div");
+        mapBox.className = "mb-4";
+        this.root.appendChild(mapBox);
+        this.mapView = new MapView({
+          container: mapBox,
+          style: this.cb.getMapStyle(),
+          clickMode: true,
+          onStyleChange: (s) => this.cb.setMapStyle(s),
+          onSatFail: () => this.cb.mascot.say("satFail"),
+          onCountryClick: (clickedCode) => {
+            if (lesson.codes.includes(clickedCode)) {
+              updateSelection(clickedCode, true);
+            }
+          },
+        });
+        if (this.selectedCode && WORLD.shapes[this.selectedCode]) {
+          this.mapView.show(this.selectedCode, false, lesson.codes);
         } else {
           this.mapView.showRegion(lesson.codes, undefined, "learn");
         }
       }
-      renderInfo();
-    };
 
-    for (const code of lesson.codes) {
-      const c = COUNTRY_BY_CODE[code];
-      if (!c) continue;
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = `learn-flag-btn ${code === this.selectedCode ? "active" : ""}`;
-      btn.appendChild(renderFlagImgOrEmoji(code, c.name, "flag-thumb"));
-      const nm = document.createElement("span");
-      nm.appendChild(document.createTextNode(countryDisplayName(c, lang)));
-      const tick = document.createElement("span");
-      tick.className = "study-tick text-[var(--good)] font-bold";
-      tick.textContent = this.studied.has(code) ? " ✓" : "";
-      nm.appendChild(tick);
-      btn.appendChild(nm);
-      btn.addEventListener("click", () => updateSelection(code, true));
-      grid.appendChild(btn);
+      for (const code of lesson.codes) {
+        const c = COUNTRY_BY_CODE[code];
+        if (!c) continue;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `learn-flag-btn ${code === this.selectedCode ? "active" : ""}`;
+        btn.appendChild(renderFlagImgOrEmoji(code, c.name, "flag-thumb"));
+        const nm = document.createElement("span");
+        nm.appendChild(document.createTextNode(countryDisplayName(c, lang)));
+        const tick = document.createElement("span");
+        tick.className = "study-tick text-[var(--good)] font-bold";
+        tick.textContent = this.studied.has(code) ? " ✓" : "";
+        nm.appendChild(tick);
+        btn.appendChild(nm);
+        btn.addEventListener("click", () => updateSelection(code, true));
+        grid.appendChild(btn);
+      }
+      this.root.appendChild(grid);
+      renderInfo();
+      this.root.appendChild(infoBox);
     }
-    this.root.appendChild(grid);
-    renderInfo();
-    this.root.appendChild(infoBox);
 
     const testBox = document.createElement("div");
     testBox.className = "glass-panel";
@@ -1418,27 +2434,12 @@ export class LearnController {
     goBtn.type = "button";
     goBtn.className = "btn-primary";
     goBtn.textContent = t("btnTakeMiniTest", lang);
-    goBtn.addEventListener("click", () => {
-      const selectedGame =
-        !WORLD.loaded && this.testFormat === "click" ? "type" : this.testFormat;
-      this.cb.onStartTest({
-        kind: "lesson",
-        id: lesson.id,
-        region: lesson.region,
-        codes: lesson.codes,
-        game: selectedGame,
-        mode: "map",
-      });
-    });
+    goBtn.addEventListener("click", startLessonTest);
     testBox.appendChild(goBtn);
     this.root.appendChild(testBox);
   }
 
-  private renderFactsStudyView(
-    lesson: Lesson,
-    topic: "cap" | "curr" | "dial" | "lang" | "tld" | "drive" | "sub",
-    lang: Lang
-  ): void {
+  private renderFactsStudyView(lesson: Lesson, topic: CountryFactTopic, lang: Lang): void {
     const top = document.createElement("div");
     top.className = "flex flex-wrap items-center justify-between gap-2 mb-3";
     const back = document.createElement("button");
@@ -1447,128 +2448,224 @@ export class LearnController {
     back.textContent = t("btnBackToLessons", lang);
     back.addEventListener("click", () => {
       this.activeLesson = null;
+      this.deckState = null;
       this.render();
     });
     const h = document.createElement("h1");
     h.className = "m-0 text-xl";
     h.textContent = lang === "ja" ? lesson.ja : lesson.en;
-    top.append(back, h);
+    top.append(back, h, this.buildStudyModeToggle(lang));
     this.root.appendChild(top);
 
-    const ctrl = document.createElement("div");
-    ctrl.className = "flex flex-wrap items-center justify-between gap-3 mb-3";
-    const lbl = document.createElement("label");
-    lbl.className = "choice-chip";
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.checked = this.coverDetails;
-    cb.addEventListener("change", () => {
-      this.coverDetails = cb.checked;
-      this.revealedCodes.clear();
-      this.render();
-    });
-    const sp = document.createElement("span");
-    sp.textContent = t("learnHideAnswers", lang);
-    lbl.append(cb, sp);
+    const startTest = () => {
+      this.cb.onStartTopicTest({ topic, kind: "lesson", lesson });
+    };
 
-    const toggleAllBtn = document.createElement("button");
-    toggleAllBtn.type = "button";
-    toggleAllBtn.className = "btn-secondary btn-sm";
-    const allShown =
-      !this.coverDetails || lesson.codes.every((code) => this.revealedCodes.has(code));
-    toggleAllBtn.textContent = allShown ? t("learnHideAll", lang) : t("learnRevealAll", lang);
-    toggleAllBtn.addEventListener("click", () => {
-      if (allShown) {
-        this.coverDetails = true;
+    if (this.studyMode === "flashcards") {
+      this.renderFlashcardDeck(
+        `${topic}:${lesson.id}`,
+        topic,
+        (rev) => this.buildCountryFlashCards(lesson.codes, topic, lang, rev),
+        lang,
+        startTest
+      );
+    } else {
+      const ctrl = document.createElement("div");
+      ctrl.className = "flex flex-wrap items-center justify-between gap-3 mb-3";
+      const leftCtrl = document.createElement("div");
+      leftCtrl.className = "flex flex-wrap items-center gap-2";
+
+      const lbl = document.createElement("label");
+      lbl.className = "choice-chip";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = this.coverDetails;
+      cb.addEventListener("change", () => {
+        this.coverDetails = cb.checked;
         this.revealedCodes.clear();
-      } else {
-        for (const c of lesson.codes) this.revealedCodes.add(c);
-      }
-      this.render();
-    });
-    ctrl.append(lbl, toggleAllBtn);
-    this.root.appendChild(ctrl);
-
-    const list = document.createElement("div");
-    list.className = "glass-panel mb-4 divide-y divide-slate-200";
-    for (const code of lesson.codes) {
-      const c = COUNTRY_BY_CODE[code];
-      const f = COUNTRY_FACTS[code];
-      if (!c) continue;
-      if (topic !== "cap" && topic !== "sub" && !f) continue;
-
-      const isRevealed = !this.coverDetails || this.revealedCodes.has(code);
-      const row = document.createElement("div");
-      row.className = `cap-row py-2.5 cursor-pointer ${isRevealed ? "revealed" : ""}`;
-      const topRow = document.createElement("div");
-      topRow.className = "flex items-center justify-between gap-3";
-      const left = document.createElement("div");
-      left.className = "flex items-center gap-2.5";
-      left.appendChild(renderFlagImgOrEmoji(code, c.name, "flag-thumb"));
-      const cName = document.createElement("span");
-      cName.className = "font-semibold";
-      cName.textContent = countryDisplayName(c, lang);
-      left.appendChild(cName);
-      if (isGdpLessonId(lesson.id)) {
-        const gdpTag = document.createElement("span");
-        gdpTag.className = "text-xs text-[var(--muted)] tabular-nums";
-        gdpTag.textContent = formatGdpUsd(getCountryGdpB(code), lang);
-        left.appendChild(gdpTag);
-      }
-
-      const right = document.createElement("div");
-      right.className =
-        "cap-blur font-bold text-[var(--accent)] text-right text-sm sm:text-base";
-      if (topic === "cap") {
-        right.textContent =
-          lang === "ja" ? `${c.capJa} (${c.capEn})` : `${c.capEn} (${c.capJa})`;
-      } else if (topic === "curr" && f) {
-        right.textContent = `${lang === "ja" ? f.currencyJa : f.currencyEn} (${f.currencyCode} · ${f.currencySymbol})`;
-      } else if (topic === "dial" && f) {
-        const chip = document.createElement("span");
-        chip.className = "code-chip";
-        chip.textContent = f.dialCode;
-        right.appendChild(chip);
-      } else if (topic === "lang" && f) {
-        right.textContent = lang === "ja" ? f.langsJa : f.langsEn;
-      } else if (topic === "tld" && f) {
-        const chip = document.createElement("span");
-        chip.className = "code-chip";
-        chip.textContent = f.tld;
-        right.appendChild(chip);
-      } else if (topic === "drive" && f) {
-        right.textContent = f.driveSide === "L" ? t("driveLeft", lang) : t("driveRight", lang);
-      } else if (topic === "sub") {
-        right.textContent = subRegionDisplayName(c.subRegion, lang);
-      }
-      topRow.append(left, right);
-      row.appendChild(topRow);
-
-      const subHint = document.createElement("div");
-      subHint.className = "text-xs text-[var(--muted)] mt-1 pl-11";
-      const syncSubHint = () => {
-        const rev = !this.coverDetails || this.revealedCodes.has(code);
-        row.classList.toggle("revealed", rev);
-        subHint.textContent = rev ? countryTip(c, lang) : t("learnClickRowReveal", lang);
-      };
-      syncSubHint();
-      row.appendChild(subHint);
-      row.addEventListener("click", () => {
-        if (this.revealedCodes.has(code)) this.revealedCodes.delete(code);
-        else this.revealedCodes.add(code);
-        syncSubHint();
+        this.render();
       });
-      list.appendChild(row);
+      const sp = document.createElement("span");
+      sp.textContent = t("learnHideAnswers", lang);
+      lbl.append(cb, sp);
+      leftCtrl.appendChild(lbl);
+
+      if (WORLD.loaded) {
+        const mapLbl = document.createElement("label");
+        mapLbl.className = "choice-chip";
+        const mapCb = document.createElement("input");
+        mapCb.type = "checkbox";
+        mapCb.checked = this.showFactsMap;
+        mapCb.addEventListener("change", () => {
+          this.showFactsMap = mapCb.checked;
+          this.render();
+        });
+        const mapSp = document.createElement("span");
+        mapSp.textContent = t("learnShowMap", lang);
+        mapLbl.append(mapCb, mapSp);
+        leftCtrl.appendChild(mapLbl);
+      }
+
+      const rightCtrl = document.createElement("div");
+      rightCtrl.className = "flex flex-wrap gap-2";
+      if (WORLD.loaded && this.showFactsMap) {
+        const wholeBtn = document.createElement("button");
+        wholeBtn.type = "button";
+        wholeBtn.className = "btn-secondary btn-sm";
+        wholeBtn.textContent = t("btnWholeLesson", lang);
+        wholeBtn.addEventListener("click", () => {
+          this.selectedCode = null;
+          this.mapView?.showRegion(lesson.codes, undefined, "learn");
+          syncRowSelection();
+        });
+        rightCtrl.appendChild(wholeBtn);
+      }
+
+      const allShown =
+        !this.coverDetails || lesson.codes.every((code) => this.revealedCodes.has(code));
+      const toggleAllBtn = document.createElement("button");
+      toggleAllBtn.type = "button";
+      toggleAllBtn.className = "btn-secondary btn-sm";
+      toggleAllBtn.textContent = allShown ? t("learnHideAll", lang) : t("learnRevealAll", lang);
+      toggleAllBtn.addEventListener("click", () => {
+        if (allShown) {
+          this.coverDetails = true;
+          this.revealedCodes.clear();
+        } else {
+          for (const c of lesson.codes) this.revealedCodes.add(c);
+        }
+        this.render();
+      });
+      rightCtrl.appendChild(toggleAllBtn);
+      ctrl.append(leftCtrl, rightCtrl);
+      this.root.appendChild(ctrl);
+
+      const rowByCode = new Map<string, { row: HTMLDivElement; sync: () => void }>();
+      const syncRowSelection = () => {
+        for (const [cCode, entry] of rowByCode.entries()) {
+          entry.row.classList.toggle("is-selected", cCode === this.selectedCode);
+        }
+      };
+
+      if (WORLD.loaded && this.showFactsMap) {
+        const mapBox = document.createElement("div");
+        mapBox.className = "mb-4";
+        this.root.appendChild(mapBox);
+        this.mapView = new MapView({
+          container: mapBox,
+          style: this.cb.getMapStyle(),
+          clickMode: true,
+          onStyleChange: (s) => this.cb.setMapStyle(s),
+          onSatFail: () => this.cb.mascot.say("satFail"),
+          onCountryClick: (clicked) => {
+            if (!lesson.codes.includes(clicked)) return;
+            this.selectedCode = clicked;
+            this.revealedCodes.add(clicked);
+            rowByCode.get(clicked)?.sync();
+            syncRowSelection();
+            this.mapView?.show(clicked, "direct", lesson.codes);
+            rowByCode.get(clicked)?.row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          },
+        });
+        if (this.selectedCode && WORLD.shapes[this.selectedCode] && lesson.codes.includes(this.selectedCode)) {
+          this.mapView.show(this.selectedCode, false, lesson.codes);
+        } else {
+          this.mapView.showRegion(lesson.codes, undefined, "learn");
+        }
+      }
+
+      const list = document.createElement("div");
+      list.className = "glass-panel mb-4 divide-y divide-slate-200";
+      for (const code of lesson.codes) {
+        const c = COUNTRY_BY_CODE[code];
+        const f = COUNTRY_FACTS[code];
+        if (!c) continue;
+        if (topic !== "cap" && topic !== "sub" && !f) continue;
+
+        const isRevealed = !this.coverDetails || this.revealedCodes.has(code);
+        const row = document.createElement("div");
+        row.className = `cap-row py-2.5 cursor-pointer ${isRevealed ? "revealed" : ""} ${this.selectedCode === code ? "is-selected" : ""}`;
+        const topRow = document.createElement("div");
+        topRow.className = "flex items-center justify-between gap-3";
+        const left = document.createElement("div");
+        left.className = "flex flex-wrap items-center gap-2.5";
+        left.appendChild(renderFlagImgOrEmoji(code, c.name, "flag-thumb"));
+        const cName = document.createElement("span");
+        cName.className = "font-semibold";
+        cName.textContent = countryDisplayName(c, lang);
+        left.appendChild(cName);
+        if (isGdpLessonId(lesson.id)) {
+          const gdpTag = document.createElement("span");
+          gdpTag.className = "text-xs text-[var(--muted)] tabular-nums";
+          gdpTag.textContent = formatGdpUsd(getCountryGdpB(code), lang);
+          left.appendChild(gdpTag);
+        }
+        const acc = this.formatAccuracy(code, topic, lang);
+        if (acc) {
+          const accEl = document.createElement("span");
+          accEl.className = "text-xs text-[var(--accent)] tabular-nums";
+          accEl.textContent = `· ${acc}`;
+          left.appendChild(accEl);
+        }
+
+        const right = document.createElement("div");
+        right.className =
+          "cap-blur font-bold text-[var(--accent)] text-right text-sm sm:text-base";
+        if (topic === "cap") {
+          right.textContent =
+            lang === "ja" ? `${c.capJa} (${c.capEn})` : `${c.capEn} (${c.capJa})`;
+        } else if (topic === "curr" && f) {
+          right.textContent = `${lang === "ja" ? f.currencyJa : f.currencyEn} (${f.currencyCode} · ${f.currencySymbol})`;
+        } else if (topic === "dial" && f) {
+          const chip = document.createElement("span");
+          chip.className = "code-chip";
+          chip.textContent = f.dialCode;
+          right.appendChild(chip);
+        } else if (topic === "lang" && f) {
+          right.textContent = lang === "ja" ? f.langsJa : f.langsEn;
+        } else if (topic === "tld" && f) {
+          const chip = document.createElement("span");
+          chip.className = "code-chip";
+          chip.textContent = f.tld;
+          right.appendChild(chip);
+        } else if (topic === "drive" && f) {
+          right.textContent = f.driveSide === "L" ? t("driveLeft", lang) : t("driveRight", lang);
+        } else if (topic === "sub") {
+          right.textContent = subRegionDisplayName(c.subRegion, lang);
+        }
+        topRow.append(left, right);
+        row.appendChild(topRow);
+
+        const subHint = document.createElement("div");
+        subHint.className = "text-xs text-[var(--muted)] mt-1 pl-11";
+        const syncSubHint = () => {
+          const rev = !this.coverDetails || this.revealedCodes.has(code);
+          row.classList.toggle("revealed", rev);
+          subHint.textContent = rev ? countryTip(c, lang) : t("learnClickRowReveal", lang);
+        };
+        syncSubHint();
+        row.appendChild(subHint);
+        row.addEventListener("click", () => {
+          if (this.revealedCodes.has(code)) this.revealedCodes.delete(code);
+          else this.revealedCodes.add(code);
+          this.selectedCode = code;
+          syncSubHint();
+          syncRowSelection();
+          if (this.mapView && WORLD.shapes[code]) {
+            this.mapView.show(code, "direct", lesson.codes);
+          }
+        });
+        rowByCode.set(code, { row, sync: syncSubHint });
+        list.appendChild(row);
+      }
+      this.root.appendChild(list);
     }
-    this.root.appendChild(list);
 
     const testBtn = document.createElement("button");
     testBtn.type = "button";
     testBtn.className = "btn-primary";
     testBtn.textContent = t("capTestBtn", lang);
-    testBtn.addEventListener("click", () => {
-      this.cb.onStartTopicTest({ topic, kind: "lesson", lesson });
-    });
+    testBtn.addEventListener("click", startTest);
     this.root.appendChild(testBtn);
   }
 
@@ -1581,189 +2678,134 @@ export class LearnController {
     backBtn.textContent = t("btnBackToLessons", lang);
     backBtn.addEventListener("click", () => {
       this.activeAcLesson = null;
+      this.deckState = null;
       this.render();
     });
     const h = document.createElement("h1");
     h.className = "m-0 text-xl";
     h.textContent = lang === "ja" ? lesson.titleJa : lesson.titleEn;
-    top.append(backBtn, h, this.buildAcMapStyleToggle(lang));
+    const rightTop = document.createElement("div");
+    rightTop.className = "flex flex-wrap items-center gap-2";
+    rightTop.append(this.buildStudyModeToggle(lang), this.buildAcMapStyleToggle(lang));
+    top.append(backBtn, h, rightTop);
     this.root.appendChild(top);
 
-    const mapWrap = document.createElement("div");
-    mapWrap.className = "mb-4";
-    mapWrap.appendChild(
-      buildAreaCodeMapSlot(new Set(lesson.states), this.useAcGeoMap, {
+    const startTest = () => {
+      this.cb.onStartTopicTest({ topic: "ac", kind: "lesson", lesson });
+    };
+
+    if (this.studyMode === "flashcards") {
+      this.renderFlashcardDeck(
+        `ac:${lesson.id}`,
+        "ac",
+        (rev) => this.buildAcFlashCards(lesson.codes, lang, rev),
         lang,
-        dimNonLit: true,
-        clickable: true,
-        onClick: (stId) => {
-          if (lesson.states.includes(stId)) {
-            if (this.revealedAcStates.has(stId)) this.revealedAcStates.delete(stId);
-            else this.revealedAcStates.add(stId);
-            this.render();
+        startTest
+      );
+    } else {
+      const mapWrap = document.createElement("div");
+      mapWrap.className = "mb-4";
+      mapWrap.appendChild(
+        buildAreaCodeMapSlot(new Set(lesson.states), this.useAcGeoMap, {
+          lang,
+          dimNonLit: true,
+          clickable: true,
+          onClick: (stId) => {
+            if (lesson.states.includes(stId)) {
+              if (this.revealedAcStates.has(stId)) this.revealedAcStates.delete(stId);
+              else this.revealedAcStates.add(stId);
+              this.render();
+            }
+          },
+        })
+      );
+      this.root.appendChild(mapWrap);
+
+      const ctrl = document.createElement("div");
+      ctrl.className = "flex flex-wrap items-center justify-between gap-2 mb-3";
+      const stHeading = document.createElement("h2");
+      stHeading.className = "m-0";
+      stHeading.textContent = t("learnAcStatesTitle", lang);
+      const allRevealed = lesson.states.every((id) => this.revealedAcStates.has(id));
+      const revAllBtn = document.createElement("button");
+      revAllBtn.type = "button";
+      revAllBtn.className = "btn-secondary btn-sm";
+      revAllBtn.textContent = allRevealed ? t("learnHideAll", lang) : t("learnRevealAll", lang);
+      revAllBtn.addEventListener("click", () => {
+        if (allRevealed) this.revealedAcStates.clear();
+        else for (const id of lesson.states) this.revealedAcStates.add(id);
+        this.render();
+      });
+      ctrl.append(stHeading, revAllBtn);
+      this.root.appendChild(ctrl);
+
+      const hintP = document.createElement("p");
+      hintP.className = "text-xs text-[var(--muted)] mt-0 mb-3";
+      hintP.textContent = t("learnAcStateClickHint", lang);
+      this.root.appendChild(hintP);
+
+      for (const stId of lesson.states) {
+        const st = AC_STATE_BY_ID[stId];
+        if (!st) continue;
+        const stCodes = lesson.codes.filter((c) => st.codes.includes(c));
+        const isRevealed = this.revealedAcStates.has(stId);
+        const card = document.createElement("div");
+        card.className = "glass-panel mb-3 cursor-pointer";
+        card.addEventListener("click", () => {
+          if (this.revealedAcStates.has(stId)) this.revealedAcStates.delete(stId);
+          else this.revealedAcStates.add(stId);
+          this.render();
+        });
+
+        const cardHdr = document.createElement("div");
+        cardHdr.className = "flex flex-wrap items-center justify-between gap-2";
+        const titleEl = document.createElement("strong");
+        titleEl.textContent = `${lang === "ja" ? st.ja : st.name} (${st.id})`;
+        const statusEl = document.createElement("span");
+        statusEl.className = "text-xs font-semibold text-[var(--muted)]";
+        statusEl.textContent = isRevealed
+          ? `${t("learnHideDetails", lang)} ▾`
+          : `${t("learnClickRowReveal", lang)} (${stCodes.length}) ▸`;
+        cardHdr.append(titleEl, statusEl);
+        card.appendChild(cardHdr);
+
+        if (isRevealed) {
+          const body = document.createElement("div");
+          body.className = "mt-2.5 pt-2.5 border-t border-[var(--line)]";
+          const tipP = document.createElement("p");
+          tipP.className = "text-sm text-[var(--muted)] mt-0 mb-2";
+          tipP.textContent = lang === "ja" ? st.tipJa : st.tipEn;
+          body.appendChild(tipP);
+
+          const chipsWrap = document.createElement("div");
+          chipsWrap.className = "space-y-1.5";
+          for (const code of stCodes) {
+            const row = document.createElement("div");
+            row.className = "flex flex-wrap items-baseline gap-2 text-sm";
+            const codeSpan = document.createElement("span");
+            codeSpan.className = "code-chip";
+            codeSpan.textContent = code;
+            const noteSpan = document.createElement("span");
+            noteSpan.className = "text-[var(--muted)]";
+            const acc = this.formatAccuracy(code, "ac", lang);
+            noteSpan.textContent = acc
+              ? `${AC_NOTES[code] || ""} · ${acc}`
+              : AC_NOTES[code] || "";
+            row.append(codeSpan, noteSpan);
+            chipsWrap.appendChild(row);
           }
-        },
-      })
-    );
-    this.root.appendChild(mapWrap);
-
-    const ctrl = document.createElement("div");
-    ctrl.className = "flex flex-wrap items-center justify-between gap-2 mb-3";
-    const stHeading = document.createElement("h2");
-    stHeading.className = "m-0";
-    stHeading.textContent = t("learnAcStatesTitle", lang);
-    const allRevealed = lesson.states.every((id) => this.revealedAcStates.has(id));
-    const revAllBtn = document.createElement("button");
-    revAllBtn.type = "button";
-    revAllBtn.className = "btn-secondary btn-sm";
-    revAllBtn.textContent = allRevealed ? t("learnHideAll", lang) : t("learnRevealAll", lang);
-    revAllBtn.addEventListener("click", () => {
-      if (allRevealed) this.revealedAcStates.clear();
-      else for (const id of lesson.states) this.revealedAcStates.add(id);
-      this.render();
-    });
-    ctrl.append(stHeading, revAllBtn);
-    this.root.appendChild(ctrl);
-
-    const hintP = document.createElement("p");
-    hintP.className = "text-xs text-[var(--muted)] mt-0 mb-3";
-    hintP.textContent = t("learnAcStateClickHint", lang);
-    this.root.appendChild(hintP);
-
-    for (const stId of lesson.states) {
-      const st = AC_STATE_BY_ID[stId];
-      if (!st) continue;
-      const stCodes = lesson.codes.filter((c) => st.codes.includes(c));
-      const isRevealed = this.revealedAcStates.has(stId);
-      const card = document.createElement("div");
-      card.className = "glass-panel mb-3 cursor-pointer";
-      card.addEventListener("click", () => {
-        if (this.revealedAcStates.has(stId)) this.revealedAcStates.delete(stId);
-        else this.revealedAcStates.add(stId);
-        this.render();
-      });
-
-      const cardHdr = document.createElement("div");
-      cardHdr.className = "flex flex-wrap items-center justify-between gap-2";
-      const titleEl = document.createElement("strong");
-      titleEl.textContent = `${lang === "ja" ? st.ja : st.name} (${st.id})`;
-      const statusEl = document.createElement("span");
-      statusEl.className = "text-xs font-semibold text-[var(--muted)]";
-      statusEl.textContent = isRevealed
-        ? `${t("learnHideDetails", lang)} ▾`
-        : `${t("learnClickRowReveal", lang)} (${stCodes.length}) ▸`;
-      cardHdr.append(titleEl, statusEl);
-      card.appendChild(cardHdr);
-
-      if (isRevealed) {
-        const body = document.createElement("div");
-        body.className = "mt-2.5 pt-2.5 border-t border-[var(--line)]";
-        const tipP = document.createElement("p");
-        tipP.className = "text-sm text-[var(--muted)] mt-0 mb-2";
-        tipP.textContent = lang === "ja" ? st.tipJa : st.tipEn;
-        body.appendChild(tipP);
-
-        const chipsWrap = document.createElement("div");
-        chipsWrap.className = "space-y-1.5";
-        for (const code of stCodes) {
-          const row = document.createElement("div");
-          row.className = "flex items-baseline gap-2 text-sm";
-          const codeSpan = document.createElement("span");
-          codeSpan.className = "code-chip";
-          codeSpan.textContent = code;
-          const noteSpan = document.createElement("span");
-          noteSpan.className = "text-[var(--muted)]";
-          noteSpan.textContent = AC_NOTES[code] || "";
-          row.append(codeSpan, noteSpan);
-          chipsWrap.appendChild(row);
+          body.appendChild(chipsWrap);
+          card.appendChild(body);
         }
-        body.appendChild(chipsWrap);
-        card.appendChild(body);
+        this.root.appendChild(card);
       }
-      this.root.appendChild(card);
     }
-
-    const fcBox = document.createElement("div");
-    fcBox.className = "glass-panel mb-4";
-    const fh = document.createElement("h2");
-    fh.textContent = `${t("acFlashcards", lang)} (${this.flashIdx + 1}/${lesson.codes.length})`;
-    fcBox.appendChild(fh);
-
-    const curCode = lesson.codes[this.flashIdx] || lesson.codes[0];
-    const curState = AC_CODE_TO_STATE[curCode];
-    const codeDisplay = document.createElement("div");
-    codeDisplay.className = "score-hero text-center my-2";
-    codeDisplay.textContent = curCode;
-    fcBox.appendChild(codeDisplay);
-
-    if (!this.flashRevealed) {
-      const revBtn = document.createElement("button");
-      revBtn.type = "button";
-      revBtn.className = "btn-secondary mx-auto block mb-3";
-      revBtn.textContent = t("acShowAnswer", lang);
-      revBtn.addEventListener("click", () => {
-        this.flashRevealed = true;
-        this.render();
-      });
-      fcBox.appendChild(revBtn);
-    } else if (curState) {
-      const ansDiv = document.createElement("div");
-      ansDiv.className = "text-center mb-3 space-y-2";
-      const stDiv = document.createElement("div");
-      stDiv.className = "text-lg font-bold";
-      stDiv.textContent = `${lang === "ja" ? curState.ja : curState.name} (${curState.id})`;
-      const noteDiv = document.createElement("div");
-      noteDiv.className = "text-sm text-[var(--muted)]";
-      noteDiv.textContent = AC_NOTES[curCode] || "";
-      ansDiv.append(stDiv, noteDiv);
-
-      const mini = buildAreaCodeMapSlot(new Set([curState.id]), this.useAcGeoMap, {
-        lang,
-        mini: true,
-        dimNonLit: true,
-      });
-      mini.classList.add("mx-auto");
-      ansDiv.appendChild(mini);
-      fcBox.appendChild(ansDiv);
-    }
-
-    const fcNav = document.createElement("div");
-    fcNav.className = "flex justify-center gap-2";
-    const bPrev = document.createElement("button");
-    bPrev.type = "button";
-    bPrev.className = "btn-secondary btn-sm";
-    bPrev.textContent = t("btnPrev", lang);
-    bPrev.disabled = this.flashIdx <= 0;
-    bPrev.addEventListener("click", () => {
-      if (this.flashIdx > 0) {
-        this.flashIdx--;
-        this.flashRevealed = false;
-        this.render();
-      }
-    });
-    const bNext = document.createElement("button");
-    bNext.type = "button";
-    bNext.className = "btn-secondary btn-sm";
-    bNext.textContent = t("btnNext", lang);
-    bNext.disabled = this.flashIdx >= lesson.codes.length - 1;
-    bNext.addEventListener("click", () => {
-      if (this.flashIdx < lesson.codes.length - 1) {
-        this.flashIdx++;
-        this.flashRevealed = false;
-        this.render();
-      }
-    });
-    fcNav.append(bPrev, bNext);
-    fcBox.appendChild(fcNav);
-    this.root.appendChild(fcBox);
 
     const testBtn = document.createElement("button");
     testBtn.type = "button";
     testBtn.className = "btn-primary";
     testBtn.textContent = t("btnTakeMiniTest", lang);
-    testBtn.addEventListener("click", () => {
-      this.cb.onStartTopicTest({ topic: "ac", kind: "lesson", lesson });
-    });
+    testBtn.addEventListener("click", startTest);
     this.root.appendChild(testBtn);
   }
 
@@ -1786,6 +2828,7 @@ export class LearnController {
     this.root.appendChild(head);
 
     this.renderTopicTabs(lang);
+    this.root.appendChild(this.buildCourseSummaryBar("us", lang));
     if (masteredRegs === US_STATE_REGIONS.length) this.appendMasteryBanner(lang, "us");
 
     const mapBox = document.createElement("div");
@@ -1866,6 +2909,7 @@ export class LearnController {
         b.addEventListener("click", () => {
           this.activeUsLesson = l;
           this.revealedUsStates.clear();
+          this.deckState = null;
           this.cb.mascot.say("lessonOpen");
           this.render();
         });
@@ -1910,124 +2954,147 @@ export class LearnController {
     backBtn.textContent = t("btnBackToLessons", lang);
     backBtn.addEventListener("click", () => {
       this.activeUsLesson = null;
+      this.deckState = null;
       this.render();
     });
     const h = document.createElement("h1");
     h.className = "m-0 text-xl";
     h.textContent = lang === "ja" ? lesson.titleJa : lesson.titleEn;
-    top.append(backBtn, h, this.buildAcMapStyleToggle(lang));
+    const rightTop = document.createElement("div");
+    rightTop.className = "flex flex-wrap items-center gap-2";
+    rightTop.append(this.buildStudyModeToggle(lang), this.buildAcMapStyleToggle(lang));
+    top.append(backBtn, h, rightTop);
     this.root.appendChild(top);
 
-    const mapWrap = document.createElement("div");
-    mapWrap.className = "mb-4";
-    mapWrap.appendChild(
-      buildAreaCodeMapSlot(new Set(lesson.states), this.useAcGeoMap, {
+    const startTest = () => {
+      this.cb.onStartTopicTest({ topic: "us", kind: "lesson", lesson });
+    };
+
+    if (this.studyMode === "flashcards") {
+      this.renderFlashcardDeck(
+        `us:${lesson.id}`,
+        "us",
+        (rev) => this.buildUsFlashCards(lesson.states, lang, rev),
         lang,
-        dimNonLit: true,
-        hideTerritories: true,
-        clickable: true,
-        onClick: (stId) => {
-          if (lesson.states.includes(stId)) {
-            if (this.revealedUsStates.has(stId)) this.revealedUsStates.delete(stId);
-            else this.revealedUsStates.add(stId);
-            this.render();
-          }
-        },
-      })
-    );
-    this.root.appendChild(mapWrap);
+        startTest
+      );
+    } else {
+      const mapWrap = document.createElement("div");
+      mapWrap.className = "mb-4";
+      mapWrap.appendChild(
+        buildAreaCodeMapSlot(new Set(lesson.states), this.useAcGeoMap, {
+          lang,
+          dimNonLit: true,
+          hideTerritories: true,
+          clickable: true,
+          onClick: (stId) => {
+            if (lesson.states.includes(stId)) {
+              if (this.revealedUsStates.has(stId)) this.revealedUsStates.delete(stId);
+              else this.revealedUsStates.add(stId);
+              this.render();
+            }
+          },
+        })
+      );
+      this.root.appendChild(mapWrap);
 
-    const ctrl = document.createElement("div");
-    ctrl.className = "flex flex-wrap items-center justify-between gap-3 mb-3";
-    const lbl = document.createElement("label");
-    lbl.className = "choice-chip";
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.checked = this.coverDetails;
-    cb.addEventListener("change", () => {
-      this.coverDetails = cb.checked;
-      this.revealedUsStates.clear();
-      this.render();
-    });
-    const sp = document.createElement("span");
-    sp.textContent = t("learnHideAnswers", lang);
-    lbl.append(cb, sp);
-
-    const allRevealed =
-      !this.coverDetails || lesson.states.every((id) => this.revealedUsStates.has(id));
-    const toggleAllBtn = document.createElement("button");
-    toggleAllBtn.type = "button";
-    toggleAllBtn.className = "btn-secondary btn-sm";
-    toggleAllBtn.textContent = allRevealed ? t("learnHideAll", lang) : t("learnRevealAll", lang);
-    toggleAllBtn.addEventListener("click", () => {
-      if (allRevealed) {
-        this.coverDetails = true;
+      const ctrl = document.createElement("div");
+      ctrl.className = "flex flex-wrap items-center justify-between gap-3 mb-3";
+      const lbl = document.createElement("label");
+      lbl.className = "choice-chip";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = this.coverDetails;
+      cb.addEventListener("change", () => {
+        this.coverDetails = cb.checked;
         this.revealedUsStates.clear();
-      } else {
-        for (const id of lesson.states) this.revealedUsStates.add(id);
-      }
-      this.render();
-    });
-    ctrl.append(lbl, toggleAllBtn);
-    this.root.appendChild(ctrl);
-
-    const list = document.createElement("div");
-    list.className = "glass-panel mb-4 divide-y divide-slate-200";
-    for (const stId of lesson.states) {
-      const st = US_STATE_BY_ID[stId];
-      if (!st) continue;
-      const isRevealed = !this.coverDetails || this.revealedUsStates.has(stId);
-      const row = document.createElement("div");
-      row.className = `cap-row py-2.5 cursor-pointer ${isRevealed ? "revealed" : ""}`;
-      const topRow = document.createElement("div");
-      topRow.className = "flex items-center justify-between gap-3";
-      const left = document.createElement("div");
-      left.className = "flex items-center gap-2.5";
-      const idChip = document.createElement("span");
-      idChip.className = "code-chip";
-      idChip.textContent = st.id;
-      const stName = document.createElement("span");
-      stName.className = "font-semibold";
-      stName.textContent = lang === "ja" ? st.ja : st.name;
-      left.append(idChip, stName);
-
-      const right = document.createElement("div");
-      right.className =
-        "cap-blur font-bold text-[var(--accent)] text-right text-sm sm:text-base";
-      right.textContent =
-        lang === "ja" ? `${st.capJa} (${st.capEn})` : `${st.capEn} (${st.capJa})`;
-      topRow.append(left, right);
-      row.appendChild(topRow);
-
-      const subHint = document.createElement("div");
-      subHint.className = "text-xs text-[var(--muted)] mt-1 pl-11";
-      const syncHint = () => {
-        const rev = !this.coverDetails || this.revealedUsStates.has(stId);
-        row.classList.toggle("revealed", rev);
-        subHint.textContent = rev
-          ? lang === "ja"
-            ? st.tipJa
-            : st.tipEn
-          : t("learnClickRowReveal", lang);
-      };
-      syncHint();
-      row.appendChild(subHint);
-      row.addEventListener("click", () => {
-        if (this.revealedUsStates.has(stId)) this.revealedUsStates.delete(stId);
-        else this.revealedUsStates.add(stId);
-        syncHint();
+        this.render();
       });
-      list.appendChild(row);
+      const sp = document.createElement("span");
+      sp.textContent = t("learnHideAnswers", lang);
+      lbl.append(cb, sp);
+
+      const allRevealed =
+        !this.coverDetails || lesson.states.every((id) => this.revealedUsStates.has(id));
+      const toggleAllBtn = document.createElement("button");
+      toggleAllBtn.type = "button";
+      toggleAllBtn.className = "btn-secondary btn-sm";
+      toggleAllBtn.textContent = allRevealed ? t("learnHideAll", lang) : t("learnRevealAll", lang);
+      toggleAllBtn.addEventListener("click", () => {
+        if (allRevealed) {
+          this.coverDetails = true;
+          this.revealedUsStates.clear();
+        } else {
+          for (const id of lesson.states) this.revealedUsStates.add(id);
+        }
+        this.render();
+      });
+      ctrl.append(lbl, toggleAllBtn);
+      this.root.appendChild(ctrl);
+
+      const list = document.createElement("div");
+      list.className = "glass-panel mb-4 divide-y divide-slate-200";
+      for (const stId of lesson.states) {
+        const st = US_STATE_BY_ID[stId];
+        if (!st) continue;
+        const isRevealed = !this.coverDetails || this.revealedUsStates.has(stId);
+        const row = document.createElement("div");
+        row.className = `cap-row py-2.5 cursor-pointer ${isRevealed ? "revealed" : ""}`;
+        const topRow = document.createElement("div");
+        topRow.className = "flex items-center justify-between gap-3";
+        const left = document.createElement("div");
+        left.className = "flex flex-wrap items-center gap-2.5";
+        const idChip = document.createElement("span");
+        idChip.className = "code-chip";
+        idChip.textContent = st.id;
+        const stName = document.createElement("span");
+        stName.className = "font-semibold";
+        stName.textContent = lang === "ja" ? st.ja : st.name;
+        left.append(idChip, stName);
+        const acc = this.formatAccuracy(st.id, "us", lang);
+        if (acc) {
+          const accEl = document.createElement("span");
+          accEl.className = "text-xs text-[var(--accent)] tabular-nums";
+          accEl.textContent = `· ${acc}`;
+          left.appendChild(accEl);
+        }
+
+        const right = document.createElement("div");
+        right.className =
+          "cap-blur font-bold text-[var(--accent)] text-right text-sm sm:text-base";
+        right.textContent =
+          lang === "ja" ? `${st.capJa} (${st.capEn})` : `${st.capEn} (${st.capJa})`;
+        topRow.append(left, right);
+        row.appendChild(topRow);
+
+        const subHint = document.createElement("div");
+        subHint.className = "text-xs text-[var(--muted)] mt-1 pl-11";
+        const syncHint = () => {
+          const rev = !this.coverDetails || this.revealedUsStates.has(stId);
+          row.classList.toggle("revealed", rev);
+          subHint.textContent = rev
+            ? lang === "ja"
+              ? st.tipJa
+              : st.tipEn
+            : t("learnClickRowReveal", lang);
+        };
+        syncHint();
+        row.appendChild(subHint);
+        row.addEventListener("click", () => {
+          if (this.revealedUsStates.has(stId)) this.revealedUsStates.delete(stId);
+          else this.revealedUsStates.add(stId);
+          syncHint();
+        });
+        list.appendChild(row);
+      }
+      this.root.appendChild(list);
     }
-    this.root.appendChild(list);
 
     const testBtn = document.createElement("button");
     testBtn.type = "button";
     testBtn.className = "btn-primary";
     testBtn.textContent = t("capTestBtn", lang);
-    testBtn.addEventListener("click", () => {
-      this.cb.onStartTopicTest({ topic: "us", kind: "lesson", lesson });
-    });
+    testBtn.addEventListener("click", startTest);
     this.root.appendChild(testBtn);
   }
 

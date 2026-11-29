@@ -155,7 +155,7 @@ export class AreaCodesController {
   private flashIdx = 0;
   private flashRevealed = false;
 
-  private quickScope = "50dc";
+  private quickRegions: string[] = AC_REGIONS.filter((r) => r.id !== "tr").map((r) => r.id);
   private quickDir: AcQuickDir = "code2state";
   private quickFmt: AcQuickFmt = "type";
   private quickCount = 25;
@@ -670,31 +670,85 @@ export class AreaCodesController {
     box.className = "glass-panel space-y-4";
 
     const scDiv = document.createElement("div");
+    const scHead = document.createElement("div");
+    scHead.className = "flex flex-wrap items-center justify-between gap-2 mb-2";
     const scH = document.createElement("h2");
-    scH.className = "mb-2";
+    scH.className = "m-0";
     scH.textContent = t("capScope", lang);
-    scDiv.appendChild(scH);
+    const scQuick = document.createElement("div");
+    scQuick.className = "flex gap-2 text-xs";
+    const b50 = document.createElement("button");
+    b50.type = "button";
+    b50.className = "underline cursor-pointer text-[var(--accent)] bg-transparent border-0 p-0";
+    b50.textContent = t("acScope50dc", lang);
+    const bAll = document.createElement("button");
+    bAll.type = "button";
+    bAll.className = "underline cursor-pointer text-[var(--accent)] bg-transparent border-0 p-0";
+    bAll.textContent = t("optSelectAll", lang);
+    const bNone = document.createElement("button");
+    bNone.type = "button";
+    bNone.className = "underline cursor-pointer text-[var(--muted)] bg-transparent border-0 p-0";
+    bNone.textContent = t("optSelectNone", lang);
+    scQuick.append(b50, bAll, bNone);
+    scHead.append(scH, scQuick);
+    scDiv.appendChild(scHead);
 
-    const sel = document.createElement("select");
-    sel.className = "select-input";
-    const opt50 = document.createElement("option");
-    opt50.value = "50dc";
-    opt50.textContent = lang === "ja" ? "50州 + ワシントンD.C." : "50 states + DC";
-    const optAll = document.createElement("option");
-    optAll.value = "all";
-    optAll.textContent = lang === "ja" ? "すべて（米国領土含む）" : "Everything incl. territories";
-    sel.append(opt50, optAll);
+    const getFilteredCodes = () =>
+      AC_STATES.filter((s) => this.quickRegions.includes(s.region)).flatMap((s) => s.codes);
+
+    let countSummaryEl!: HTMLSpanElement;
+    let startBtn!: HTMLButtonElement;
+    const syncPoolState = () => {
+      const n = getFilteredCodes().length;
+      if (countSummaryEl) countSummaryEl.textContent = t("areaCodesSelected", lang, { n });
+      if (startBtn) startBtn.disabled = n === 0;
+    };
+
+    const regRow = document.createElement("div");
+    regRow.className = "chip-row";
+    const regCheckboxes: { id: string; cb: HTMLInputElement }[] = [];
     for (const r of AC_REGIONS) {
-      const o = document.createElement("option");
-      o.value = r.id;
-      o.textContent = lang === "ja" ? r.ja : r.en;
-      sel.appendChild(o);
+      const lbl = document.createElement("label");
+      lbl.className = "choice-chip";
+      const inp = document.createElement("input");
+      inp.type = "checkbox";
+      inp.checked = this.quickRegions.includes(r.id);
+      inp.addEventListener("change", () => {
+        if (inp.checked) {
+          if (!this.quickRegions.includes(r.id)) this.quickRegions.push(r.id);
+        } else {
+          this.quickRegions = this.quickRegions.filter((x) => x !== r.id);
+        }
+        syncPoolState();
+      });
+      regCheckboxes.push({ id: r.id, cb: inp });
+      const sp = document.createElement("span");
+      sp.textContent = lang === "ja" ? r.ja : r.en;
+      lbl.append(inp, sp);
+      regRow.appendChild(lbl);
     }
-    sel.value = this.quickScope;
-    sel.addEventListener("change", () => {
-      this.quickScope = sel.value;
+    b50.addEventListener("click", () => {
+      this.quickRegions = AC_REGIONS.filter((r) => r.id !== "tr").map((r) => r.id);
+      regCheckboxes.forEach(({ id, cb }) => {
+        cb.checked = id !== "tr";
+      });
+      syncPoolState();
     });
-    scDiv.appendChild(sel);
+    bAll.addEventListener("click", () => {
+      this.quickRegions = AC_REGIONS.map((r) => r.id);
+      regCheckboxes.forEach(({ cb }) => {
+        cb.checked = true;
+      });
+      syncPoolState();
+    });
+    bNone.addEventListener("click", () => {
+      this.quickRegions = [];
+      regCheckboxes.forEach(({ cb }) => {
+        cb.checked = false;
+      });
+      syncPoolState();
+    });
+    scDiv.appendChild(regRow);
     box.appendChild(scDiv);
 
     const dirDiv = document.createElement("div");
@@ -807,24 +861,29 @@ export class AreaCodesController {
     }
     box.appendChild(weakDiv);
 
-    const startBtn = document.createElement("button");
+    const footRow = document.createElement("div");
+    footRow.className = "flex flex-wrap items-center justify-between gap-3";
+    countSummaryEl = document.createElement("span");
+    countSummaryEl.className = "text-xs font-semibold text-[var(--muted)] tabular-nums";
+    startBtn = document.createElement("button");
     startBtn.type = "button";
     startBtn.className = "btn-primary";
     startBtn.textContent = t("btnStartQuiz", lang);
     startBtn.addEventListener("click", () => {
       const qs = this.buildQuickQuestions();
+      if (qs.length === 0) return;
       this.startRun(qs, { kind: "quick" });
     });
-    box.appendChild(startBtn);
+    footRow.append(startBtn, countSummaryEl);
+    box.appendChild(footRow);
     this.root.appendChild(box);
+    syncPoolState();
   }
 
   private buildQuickQuestions(): AcQuestion[] {
-    const poolCodes = AC_STATES.filter((s) => {
-      if (this.quickScope === "50dc") return s.region !== "tr";
-      if (this.quickScope === "all") return true;
-      return s.region === this.quickScope;
-    }).flatMap((s) => s.codes);
+    const poolCodes = AC_STATES.filter((s) =>
+      this.quickRegions.includes(s.region)
+    ).flatMap((s) => s.codes);
 
     const stats = getAreaCodeStats();
     const orderedCodes =

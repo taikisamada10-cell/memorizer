@@ -108,7 +108,7 @@ export class DialLangController {
   private coverAnswers = true;
   private revealedCodes = new Set<string>();
 
-  private quickScope: RegionId | "all" = "all";
+  private quickRegions: RegionId[] = [...ALL_REGIONS];
   private quickGdpFilter: GdpFilter = "all";
   private quickTopic: DlTopic = "dial";
   private quickFmt: DlFormat = "mc";
@@ -592,28 +592,30 @@ export class DialLangController {
     box.appendChild(tpDiv);
 
     const scDiv = document.createElement("div");
+    const scHead = document.createElement("div");
+    scHead.className = "flex items-center justify-between gap-2 mb-2";
     const scH = document.createElement("h2");
-    scH.className = "mb-2";
+    scH.className = "m-0";
     scH.textContent = t("capScope", lang);
-    scDiv.appendChild(scH);
+    const scQuick = document.createElement("div");
+    scQuick.className = "flex gap-2 text-xs";
+    const bAll = document.createElement("button");
+    bAll.type = "button";
+    bAll.className = "underline cursor-pointer text-[var(--accent)] bg-transparent border-0 p-0";
+    bAll.textContent = t("optSelectAll", lang);
+    const bNone = document.createElement("button");
+    bNone.type = "button";
+    bNone.className = "underline cursor-pointer text-[var(--muted)] bg-transparent border-0 p-0";
+    bNone.textContent = t("optSelectNone", lang);
+    scQuick.append(bAll, bNone);
+    scHead.append(scH, scQuick);
+    scDiv.appendChild(scHead);
 
-    const sel = document.createElement("select");
-    sel.className = "select-input";
-    const optAll = document.createElement("option");
-    optAll.value = "all";
-    optAll.textContent = t("capScopeAll", lang);
-    sel.appendChild(optAll);
-    for (const r of ALL_REGIONS) {
-      const o = document.createElement("option");
-      o.value = r;
-      o.textContent = regionDisplayName(r, lang);
-      sel.appendChild(o);
-    }
     const getFilteredPool = () =>
       getActiveCountries(mode).filter(
         (c) =>
           Boolean(COUNTRY_FACTS[c.code]) &&
-          (this.quickScope === "all" ? true : c.region === this.quickScope) &&
+          this.quickRegions.includes(c.region) &&
           (this.quickGdpFilter === "all" ||
             getGlobalGdpTier(c.code, mode) === this.quickGdpFilter)
       );
@@ -626,12 +628,44 @@ export class DialLangController {
       if (startBtn) startBtn.disabled = n === 0;
     };
 
-    sel.value = this.quickScope;
-    sel.addEventListener("change", () => {
-      this.quickScope = sel.value as RegionId | "all";
+    const regRow = document.createElement("div");
+    regRow.className = "chip-row";
+    const regCheckboxes: HTMLInputElement[] = [];
+    for (const r of ALL_REGIONS) {
+      const lbl = document.createElement("label");
+      lbl.className = "choice-chip";
+      const inp = document.createElement("input");
+      inp.type = "checkbox";
+      inp.checked = this.quickRegions.includes(r);
+      inp.addEventListener("change", () => {
+        if (inp.checked) {
+          if (!this.quickRegions.includes(r)) this.quickRegions.push(r);
+        } else {
+          this.quickRegions = this.quickRegions.filter((x) => x !== r);
+        }
+        syncPoolState();
+      });
+      regCheckboxes.push(inp);
+      const sp = document.createElement("span");
+      sp.textContent = regionDisplayName(r, lang);
+      lbl.append(inp, sp);
+      regRow.appendChild(lbl);
+    }
+    bAll.addEventListener("click", () => {
+      this.quickRegions = [...ALL_REGIONS];
+      regCheckboxes.forEach((cb) => {
+        cb.checked = true;
+      });
       syncPoolState();
     });
-    scDiv.appendChild(sel);
+    bNone.addEventListener("click", () => {
+      this.quickRegions = [];
+      regCheckboxes.forEach((cb) => {
+        cb.checked = false;
+      });
+      syncPoolState();
+    });
+    scDiv.appendChild(regRow);
     box.appendChild(scDiv);
 
     const gdpDiv = document.createElement("div");

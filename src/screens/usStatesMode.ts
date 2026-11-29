@@ -108,7 +108,7 @@ export class UsStatesController {
 
   private quizHeaderRenderer: ((host: HTMLElement) => void) | null = null;
   private useGeoMap = true;
-  private quickScope = "all";
+  private quickRegions: string[] = US_STATE_REGIONS.map((r) => r.id);
   private quickDir: UsQuickDir = "s2cap";
   private quickFmt: UsQuickFmt = "mc";
   private quickCount = 25;
@@ -215,28 +215,74 @@ export class UsStatesController {
     box.className = "glass-panel space-y-4";
 
     const scDiv = document.createElement("div");
+    const scHead = document.createElement("div");
+    scHead.className = "flex items-center justify-between gap-2 mb-2";
     const scH = document.createElement("h2");
-    scH.className = "mb-2";
+    scH.className = "m-0";
     scH.textContent = t("capScope", lang);
-    scDiv.appendChild(scH);
+    const scQuick = document.createElement("div");
+    scQuick.className = "flex gap-2 text-xs";
+    const bAll = document.createElement("button");
+    bAll.type = "button";
+    bAll.className = "underline cursor-pointer text-[var(--accent)] bg-transparent border-0 p-0";
+    bAll.textContent = t("optSelectAll", lang);
+    const bNone = document.createElement("button");
+    bNone.type = "button";
+    bNone.className = "underline cursor-pointer text-[var(--muted)] bg-transparent border-0 p-0";
+    bNone.textContent = t("optSelectNone", lang);
+    scQuick.append(bAll, bNone);
+    scHead.append(scH, scQuick);
+    scDiv.appendChild(scHead);
 
-    const sel = document.createElement("select");
-    sel.className = "select-input";
-    const optAll = document.createElement("option");
-    optAll.value = "all";
-    optAll.textContent = t("usScopeAll", lang);
-    sel.appendChild(optAll);
+    const getFilteredPool = () =>
+      US_STATES.filter((s) => this.quickRegions.includes(s.region));
+
+    let countSummaryEl!: HTMLSpanElement;
+    let startBtn!: HTMLButtonElement;
+    const syncPoolState = () => {
+      const n = getFilteredPool().length;
+      if (countSummaryEl) countSummaryEl.textContent = t("statesSelected", lang, { n });
+      if (startBtn) startBtn.disabled = n === 0;
+    };
+
+    const regRow = document.createElement("div");
+    regRow.className = "chip-row";
+    const regCheckboxes: HTMLInputElement[] = [];
     for (const r of US_STATE_REGIONS) {
-      const o = document.createElement("option");
-      o.value = r.id;
-      o.textContent = lang === "ja" ? r.ja : r.en;
-      sel.appendChild(o);
+      const lbl = document.createElement("label");
+      lbl.className = "choice-chip";
+      const inp = document.createElement("input");
+      inp.type = "checkbox";
+      inp.checked = this.quickRegions.includes(r.id);
+      inp.addEventListener("change", () => {
+        if (inp.checked) {
+          if (!this.quickRegions.includes(r.id)) this.quickRegions.push(r.id);
+        } else {
+          this.quickRegions = this.quickRegions.filter((x) => x !== r.id);
+        }
+        syncPoolState();
+      });
+      regCheckboxes.push(inp);
+      const sp = document.createElement("span");
+      sp.textContent = lang === "ja" ? r.ja : r.en;
+      lbl.append(inp, sp);
+      regRow.appendChild(lbl);
     }
-    sel.value = this.quickScope;
-    sel.addEventListener("change", () => {
-      this.quickScope = sel.value;
+    bAll.addEventListener("click", () => {
+      this.quickRegions = US_STATE_REGIONS.map((r) => r.id);
+      regCheckboxes.forEach((cb) => {
+        cb.checked = true;
+      });
+      syncPoolState();
     });
-    scDiv.appendChild(sel);
+    bNone.addEventListener("click", () => {
+      this.quickRegions = [];
+      regCheckboxes.forEach((cb) => {
+        cb.checked = false;
+      });
+      syncPoolState();
+    });
+    scDiv.appendChild(regRow);
     box.appendChild(scDiv);
 
     const dirDiv = document.createElement("div");
@@ -327,14 +373,17 @@ export class UsStatesController {
     cntDiv.appendChild(cntRow);
     box.appendChild(cntDiv);
 
-    const startBtn = document.createElement("button");
+    const footRow = document.createElement("div");
+    footRow.className = "flex flex-wrap items-center justify-between gap-3";
+    countSummaryEl = document.createElement("span");
+    countSummaryEl.className = "text-xs font-semibold text-[var(--muted)] tabular-nums";
+    startBtn = document.createElement("button");
     startBtn.type = "button";
     startBtn.className = "btn-primary";
     startBtn.textContent = t("btnStartQuiz", lang);
     startBtn.addEventListener("click", () => {
-      const pool = US_STATES.filter((s) =>
-        this.quickScope === "all" ? true : s.region === this.quickScope
-      );
+      const pool = getFilteredPool();
+      if (pool.length === 0) return;
       const count = this.quickCount === 0 ? pool.length : Math.min(this.quickCount, pool.length);
       const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, count);
       this.startRun(shuffled, this.quickDir, this.quickFmt, {
@@ -343,8 +392,10 @@ export class UsStatesController {
         fmt: this.quickFmt,
       });
     });
-    box.appendChild(startBtn);
+    footRow.append(startBtn, countSummaryEl);
+    box.appendChild(footRow);
     this.root.appendChild(box);
+    syncPoolState();
   }
 
   private buildMcChoices(st: UsStateItem): string[] {
