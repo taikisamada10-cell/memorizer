@@ -57,13 +57,19 @@ export function renderFlagImgOrEmoji(code: string, name: string, cls: string): H
   img.alt = name;
   img.className = cls;
   img.decoding = "async";
-  if (!cls.includes("lg")) img.loading = "lazy";
+  if (!cls.includes("lg") && !cls.includes("miss-flag") && !cls.includes("modal-flag")) {
+    img.loading = "lazy";
+  }
   img.referrerPolicy = "no-referrer";
   img.onerror = () => {
     const c = COUNTRY_BY_CODE[code];
     const span = document.createElement("span");
     span.textContent = c?.emoji || "🏳️";
-    span.style.fontSize = cls.includes("lg") ? "5.2rem" : "1.4rem";
+    span.style.fontSize = cls.includes("lg")
+      ? "5.2rem"
+      : cls.includes("flag-thumb") || cls.includes("ans-flag")
+        ? "1.5rem"
+        : "3.8rem";
     wrap.replaceChildren(span);
   };
   wrap.appendChild(img);
@@ -75,6 +81,7 @@ export interface CountryModalReviewOpts {
   attempted?: boolean;
   ok?: boolean;
   startExpanded?: boolean;
+  startFlagExpanded?: boolean;
 }
 
 export function openCountryModal(
@@ -88,12 +95,20 @@ export function openCountryModal(
   dlg.id = "country-detail-dialog";
   dlg.className = `glass-dialog${reviewOpts?.startExpanded ? " is-map-expanded" : ""}`;
 
+  let flagExpanded = Boolean(reviewOpts?.startFlagExpanded);
+  let expanded = Boolean(reviewOpts?.startExpanded);
+
   const header = document.createElement("div");
-  header.className = "flex flex-wrap items-center justify-between gap-3 mb-3";
+  header.className = "flex flex-wrap items-start justify-between gap-3 mb-3";
 
   const titleWrap = document.createElement("div");
-  titleWrap.className = "flex items-center gap-3";
-  titleWrap.appendChild(renderFlagImgOrEmoji(country.code, country.name, "flag-thumb"));
+  titleWrap.className = "flex flex-wrap sm:flex-nowrap items-center gap-4";
+  const flagBtn = document.createElement("button");
+  flagBtn.type = "button";
+  flagBtn.className = "modal-flag-btn";
+  flagBtn.title = t("reviewExpandFlag", lang);
+  flagBtn.appendChild(renderFlagImgOrEmoji(country.code, country.name, "modal-flag-img"));
+  titleWrap.appendChild(flagBtn);
 
   const h = document.createElement("h3");
   h.className = "m-0 text-xl font-bold";
@@ -133,9 +148,40 @@ export function openCountryModal(
   header.appendChild(closeBtn);
   dlg.appendChild(header);
 
+  const flagStage = document.createElement("div");
+  flagStage.className = "flag-stage mb-3 cursor-zoom-out";
+  flagStage.style.display = flagExpanded ? "flex" : "none";
+  flagStage.appendChild(renderFlagImgOrEmoji(country.code, country.name, "modal-flag-lg"));
+  dlg.appendChild(flagStage);
+
   let mv: MapView | null = null;
-  let expanded = Boolean(reviewOpts?.startExpanded);
   const hasShape = Boolean(WORLD.shapes[country.code]);
+  const expandFlagBtn = document.createElement("button");
+  expandFlagBtn.type = "button";
+  expandFlagBtn.className = "btn-secondary btn-sm whitespace-nowrap shrink-0";
+
+  const syncFlagUi = () => {
+    flagStage.style.display = flagExpanded ? "flex" : "none";
+    flagBtn.style.display = flagExpanded ? "none" : "inline-flex";
+    expandFlagBtn.className = `${flagExpanded ? "btn-primary btn-sm" : "btn-secondary btn-sm"} whitespace-nowrap shrink-0`;
+    expandFlagBtn.textContent = flagExpanded
+      ? `⤡ ${t("reviewShrinkFlag", lang)}`
+      : `⤢ ${t("reviewExpandFlag", lang)}`;
+  };
+  syncFlagUi();
+
+  const toggleFlag = () => {
+    flagExpanded = !flagExpanded;
+    if (flagExpanded && expanded) {
+      expanded = false;
+      dlg.classList.remove("is-map-expanded");
+      mv?.setExpanded(false);
+    }
+    syncFlagUi();
+  };
+  flagBtn.addEventListener("click", toggleFlag);
+  flagStage.addEventListener("click", toggleFlag);
+  expandFlagBtn.addEventListener("click", toggleFlag);
 
   if (WORLD.loaded) {
     let scope: "country" | "region" | "world" = hasShape ? "country" : "region";
@@ -178,22 +224,31 @@ export function openCountryModal(
     }
     syncScopeBtns();
 
-    const expandBtn = document.createElement("button");
-    expandBtn.type = "button";
-    expandBtn.className = "btn-secondary btn-sm whitespace-nowrap shrink-0";
+    const expandMapBtn = document.createElement("button");
+    expandMapBtn.type = "button";
+    expandMapBtn.className = "btn-secondary btn-sm whitespace-nowrap shrink-0";
     const syncExpandUi = () => {
       dlg.classList.toggle("is-map-expanded", expanded);
-      expandBtn.textContent = expanded
+      expandMapBtn.className = `${expanded ? "btn-primary btn-sm" : "btn-secondary btn-sm"} whitespace-nowrap shrink-0`;
+      expandMapBtn.textContent = expanded
         ? `⤡ ${t("reviewShrinkMap", lang)}`
         : `⤢ ${t("reviewExpandMap", lang)}`;
       mv?.setExpanded(expanded);
     };
-    expandBtn.addEventListener("click", () => {
+    expandMapBtn.addEventListener("click", () => {
       expanded = !expanded;
+      if (expanded && flagExpanded) {
+        flagExpanded = false;
+        syncFlagUi();
+      }
       syncExpandUi();
     });
 
-    mapBar.append(scopeRow, expandBtn);
+    const rightBar = document.createElement("div");
+    rightBar.className = "flex flex-wrap gap-1.5";
+    rightBar.append(expandFlagBtn, expandMapBtn);
+
+    mapBar.append(scopeRow, rightBar);
     dlg.appendChild(mapBar);
 
     const mapBox = document.createElement("div");
@@ -205,6 +260,10 @@ export function openCountryModal(
       expanded,
       onToggleExpand: (next) => {
         expanded = next;
+        if (expanded && flagExpanded) {
+          flagExpanded = false;
+          syncFlagUi();
+        }
         syncExpandUi();
       },
     });
@@ -217,6 +276,11 @@ export function openCountryModal(
         mv.animateRegion(REGION_BOXES[country.region]);
       }
     });
+  } else {
+    const flagActRow = document.createElement("div");
+    flagActRow.className = "flex justify-end mb-2";
+    flagActRow.appendChild(expandFlagBtn);
+    dlg.appendChild(flagActRow);
   }
 
   const tipEl = document.createElement("p");
@@ -507,7 +571,7 @@ export function renderResultsScreen(container: HTMLElement, payload: ResultsPayl
     ansPanel.style.display = "";
     if (!ansBuilt) {
       ansBuilt = true;
-      buildAnswersPanel(ansPanel, rows, lang, mapStyle);
+      buildAnswersPanel(ansPanel, rows, lang, mapStyle, ctx.mode);
     }
   };
   btnStatsTab.addEventListener("click", showStats);
@@ -876,16 +940,28 @@ function buildAnalysisPanel(panel: HTMLElement, payload: ResultsPayload, regList
     grid.className = "miss-grid";
     const renderMissCards = (limit: number) => {
       grid.replaceChildren();
+      const isFlagMode = ctx.mode === "flag";
       for (const r of misses.slice(0, limit)) {
         const mc = document.createElement("div");
         mc.className = "miss-card";
-        const top = document.createElement("div");
-        top.className = "flex items-center gap-2 mb-1";
-        top.appendChild(renderFlagImgOrEmoji(r.country.code, r.country.name, "flag-thumb"));
-        const nm = document.createElement("strong");
-        nm.textContent = countryDisplayName(r.country, lang);
-        top.appendChild(nm);
-        mc.appendChild(top);
+        if (isFlagMode) {
+          const flagStage = document.createElement("div");
+          flagStage.className = "miss-flag-stage";
+          flagStage.appendChild(renderFlagImgOrEmoji(r.country.code, r.country.name, "miss-flag-img"));
+          mc.appendChild(flagStage);
+          const nm = document.createElement("strong");
+          nm.className = "block mb-1";
+          nm.textContent = countryDisplayName(r.country, lang);
+          mc.appendChild(nm);
+        } else {
+          const top = document.createElement("div");
+          top.className = "flex items-center gap-2 mb-1";
+          top.appendChild(renderFlagImgOrEmoji(r.country.code, r.country.name, "flag-thumb"));
+          const nm = document.createElement("strong");
+          nm.textContent = countryDisplayName(r.country, lang);
+          top.appendChild(nm);
+          mc.appendChild(top);
+        }
         const said = document.createElement("div");
         said.className = "text-xs text-[var(--bad)] mb-1";
         said.textContent = r.attempted
@@ -900,9 +976,25 @@ function buildAnalysisPanel(panel: HTMLElement, payload: ResultsPayload, regList
         tip.className = "text-xs text-[var(--muted)]";
         tip.textContent = countryTip(r.country, lang);
         mc.appendChild(tip);
+        const actRow = document.createElement("div");
+        actRow.className = "mt-2 pt-2 border-t border-[var(--line)] flex flex-wrap justify-end gap-1.5";
+        if (isFlagMode) {
+          const expFlagBtn = document.createElement("button");
+          expFlagBtn.type = "button";
+          expFlagBtn.className = "btn-secondary btn-sm whitespace-nowrap shrink-0";
+          expFlagBtn.textContent = `⤢ ${t("reviewExpandFlag", lang)}`;
+          expFlagBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            openCountryModal(r.country, lang, mapStyle, {
+              given: r.given,
+              attempted: r.attempted,
+              ok: r.ok,
+              startFlagExpanded: true,
+            });
+          });
+          actRow.appendChild(expFlagBtn);
+        }
         if (WORLD.loaded) {
-          const mapBtnRow = document.createElement("div");
-          mapBtnRow.className = "mt-2 pt-2 border-t border-[var(--line)] flex justify-end";
           const expBtn = document.createElement("button");
           expBtn.type = "button";
           expBtn.className = "btn-secondary btn-sm whitespace-nowrap shrink-0";
@@ -916,9 +1008,9 @@ function buildAnalysisPanel(panel: HTMLElement, payload: ResultsPayload, regList
               startExpanded: true,
             });
           });
-          mapBtnRow.appendChild(expBtn);
-          mc.appendChild(mapBtnRow);
+          actRow.appendChild(expBtn);
         }
+        if (actRow.childElementCount > 0) mc.appendChild(actRow);
         mc.addEventListener("click", () =>
           openCountryModal(r.country, lang, mapStyle, {
             given: r.given,
@@ -1052,7 +1144,8 @@ function buildAnswersPanel(
   panel: HTMLElement,
   rows: QuizRow[],
   lang: Lang,
-  mapStyle: MapStyle
+  mapStyle: MapStyle,
+  mode: "map" | "flag" = "map"
 ): void {
   let filter: "all" | "missed" | "correct" = "all";
   const subTabs = document.createElement("div");
@@ -1087,7 +1180,9 @@ function buildAnswersPanel(
       const tr = document.createElement("tr");
       tr.className = "clickable";
       const tdFlag = document.createElement("td");
-      tdFlag.appendChild(renderFlagImgOrEmoji(r.country.code, r.country.name, "flag-thumb"));
+      tdFlag.appendChild(
+        renderFlagImgOrEmoji(r.country.code, r.country.name, mode === "flag" ? "ans-flag-img" : "flag-thumb")
+      );
       const tdGiven = document.createElement("td");
       tdGiven.textContent = r.attempted
         ? r.given || t("skippedLabel", lang)
