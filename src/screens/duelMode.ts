@@ -1,14 +1,24 @@
+import type { Unsubscribe, User } from "firebase/auth";
 import { getAccountState } from "../accountSync";
 import { AC_CODE_TO_STATE, AC_STATE_BY_ID } from "../data/areaCodes";
 import { COUNTRY_BY_CODE } from "../data/countries";
 import { COUNTRY_FACTS } from "../data/countryFacts";
 import {
   ALL_DUEL_MODES,
+  DUEL_ROUND_PAUSE_MS,
+  DUEL_WRONG_COOLDOWN_MS,
   type DuelCategory,
   type DuelInputMode,
+  type DuelPlayerInfo,
+  type DuelRoomState,
+  type OpenRoomSummary,
   type RoundKind,
   getRoundAnswerDisplay,
+  normalizeDuelRoomCode,
+  parseDuelRegion,
+  parseDuelRounds,
 } from "../data/duelLogic";
+import { DuelActionError, DuelFirebaseClient } from "../duelFirebase";
 import { US_STATE_BY_ID } from "../data/usStates";
 import {
   capitalDisplayName,
@@ -32,65 +42,6 @@ import { buildAreaCodeMapSlot } from "./areaCodesMode";
 import { renderFlagImgOrEmoji } from "./resultsAnalysis";
 
 type DuelMode = DuelCategory;
-type DuelStatus = "lobby" | "countdown" | "playing" | "round_end" | "finished";
-
-interface DuelPlayerInfo {
-  id: string;
-  name: string;
-  avatar: string;
-  score: number;
-  correctCount: number;
-  fastestMs: number | null;
-  avgMs: number | null;
-  ready: boolean;
-  connected: boolean;
-  isTyping: boolean;
-}
-
-interface RoundHistoryEntry {
-  round: number;
-  kind: RoundKind;
-  code: string;
-  winnerId: string | null;
-  winnerName: string | null;
-  reactionMs: number | null;
-}
-
-interface DuelRoomState {
-  code: string;
-  hostId: string;
-  isPublic: boolean;
-  status: DuelStatus;
-  mode: DuelMode;
-  inputMode: DuelInputMode;
-  region: "ALL" | RegionId;
-  totalRounds: number;
-  roundIdx: number;
-  serverNow: number;
-  countdownEndsAt: number;
-  roundStartedAt: number;
-  roundDeadlineAt: number;
-  roundWinnerId: string | null;
-  roundWinnerName: string | null;
-  roundWinnerMs: number | null;
-  currentRound: {
-    kind: RoundKind;
-    code: string;
-    options: string[];
-  } | null;
-  roundHistory: RoundHistoryEntry[];
-  players: DuelPlayerInfo[];
-}
-
-interface OpenRoomSummary {
-  code: string;
-  hostName: string;
-  mode: DuelMode;
-  inputMode: DuelInputMode;
-  region: "ALL" | RegionId;
-  totalRounds: number;
-  playerCount: number;
-}
 
 export interface DuelCallbacks {
   getLang: () => Lang;
@@ -132,12 +83,25 @@ export class DuelController {
   private root: HTMLElement;
   private cb: DuelCallbacks;
 
+  private cloud = new DuelFirebaseClient();
+  private useCustomWs = Boolean((import.meta.env.VITE_DUEL_WS_URL as string | undefined)?.trim());
   private ws: WebSocket | null = null;
-  private connState: "idle" | "connecting" | "connected" | "offline" = "idle";
+  private connState: "idle" | "connecting" | "connected" | "needs_auth" | "offline" = "connecting";
+  private authReady = false;
+  private authUser: User | null = null;
+  private signingIn = false;
+  private busyAction = false;
   private myPlayerId: string | null = null;
   private clockOffsetMs = 0;
 
+  private authUnsub: Unsubscribe | null = null;
+  private openRoomsUnsub: Unsubscribe | null = null;
+  private roomUnsub: Unsubscribe | null = null;
+  private phaseTimer: number | null = null;
+  private pageHideHandler: (() => void) | null = null;
+
   private room: DuelRoomState | null = null;
+  private activeRoomCode: string | null = null;
   private openRooms: OpenRoomSummary[] = [];
   private nickname = "";
   private draftMode: DuelMode = "flag";
@@ -174,13 +138,25 @@ export class DuelController {
     this.root = root;
     this.cb = cb;
     this.syncNicknameDefault();
+    this.pageHideHandler = () => {
+      if (!this.useCustomWs && this.activeRoomCode && this.room?.status === "lobby") {
+        void this.cloud.leaveRoom(this.activeRoomCode);
+      }
+    };
+    window.addEventListener("pagehide", this.pageHideHandler);
   }
 
   private syncNicknameDefault(): void {
     const acc = getAccountState();
     const meta = getActiveProfileMeta();
-    const fallback = acc.status === "signed_in" && acc.username ? acc.username : meta.name;
-    if (!this.nickname.trim()) {
+    const authName = this.authUser?.displayName?.trim() || "";
+    const fallback =
+      acc.status === "signed_in" && acc.username
+        ? acc.username
+        : meta.name && meta.name !== "Explorer" && meta.name !== "探検家"
+          ? meta.name
+          : authName || meta.name;
+    if (!this.nickname.trim() || this.nickname === "Explorer" || this.nickname === "探検家") {
       this.nickname = (fallback || "Explorer").slice(0, 28);
     }
   }
@@ -210,7 +186,7 @@ export class DuelController {
   }
 
   setPendingInviteCode(code: string | null): void {
-    const clean = code ? code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8) : "";
+    const clean = normalizeDuelRoomCode(code);
     this.pendingJoinCode = clean || null;
   }
 
@@ -218,6 +194,9 @@ export class DuelController {
     this.isActiveScreen = true;
     this.syncNicknameDefault();
     this.ensureConnected();
+    if (!this.useCustomWs && this.connState === "connected" && !this.activeRoomCode) {
+      this.attachCloudOpenRooms();
+    }
     loadUsAtlas().then((ok) => {
       if (ok && this.isActiveScreen && !this.destroyed && this.room?.status === "playing") {
         const k = this.room.currentRound?.kind;
@@ -235,12 +214,24 @@ export class DuelController {
     this.stopRaf();
     this.clearDriveKeys();
     this.destroyMap();
+    if (!this.activeRoomCode) {
+      this.detachCloudOpenRooms();
+    }
   }
 
   abortRun(): void {
-    if (this.room) {
-      this.send({ type: "leave_room" });
-      this.room = null;
+    this.clearPhaseTimer();
+    if (this.useCustomWs) {
+      if (this.room) {
+        this.send({ type: "leave_room" });
+        this.room = null;
+      }
+    } else {
+      const code = this.activeRoomCode;
+      this.detachCloudRoom();
+      if (code) {
+        void this.cloud.leaveRoom(code).catch(() => {});
+      }
     }
     this.renderedPlayKey = null;
     this.stopRaf();
@@ -251,9 +242,14 @@ export class DuelController {
   destroy(): void {
     this.destroyed = true;
     this.isActiveScreen = false;
+    this.clearPhaseTimer();
     this.stopRaf();
     this.clearDriveKeys();
     this.destroyMap();
+    if (this.pageHideHandler) {
+      window.removeEventListener("pagehide", this.pageHideHandler);
+      this.pageHideHandler = null;
+    }
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -265,6 +261,12 @@ export class DuelController {
         // ignore close errors
       }
       this.ws = null;
+    }
+    this.detachCloudOpenRooms();
+    this.detachCloudRoom();
+    if (this.authUnsub) {
+      this.authUnsub();
+      this.authUnsub = null;
     }
   }
 
@@ -280,6 +282,13 @@ export class DuelController {
     }
   }
 
+  private clearPhaseTimer(): void {
+    if (this.phaseTimer !== null) {
+      window.clearTimeout(this.phaseTimer);
+      this.phaseTimer = null;
+    }
+  }
+
   private clearDriveKeys(): void {
     if (this.driveKeyListener) {
       window.removeEventListener("keydown", this.driveKeyListener);
@@ -287,17 +296,219 @@ export class DuelController {
     }
   }
 
+  private detachCloudOpenRooms(): void {
+    if (this.openRoomsUnsub) {
+      this.openRoomsUnsub();
+      this.openRoomsUnsub = null;
+    }
+  }
+
+  private attachCloudOpenRooms(): void {
+    if (this.openRoomsUnsub || this.useCustomWs) return;
+    if (!this.authReady || !this.authUser || !this.authUser.emailVerified) return;
+    if (this.activeRoomCode || !this.isActiveScreen) return;
+    this.openRoomsUnsub = this.cloud.subscribeOpenRooms((rooms) => {
+      if (this.destroyed) return;
+      this.openRooms = rooms;
+      if (this.isActiveScreen && !this.room) {
+        this.render();
+      }
+    });
+  }
+
+  private detachCloudRoom(): void {
+    this.clearPhaseTimer();
+    if (this.roomUnsub) {
+      this.roomUnsub();
+      this.roomUnsub = null;
+    }
+    this.activeRoomCode = null;
+    this.room = null;
+    this.renderedPlayKey = null;
+    this.recordedMatchKey = null;
+    this.feedbackMessage = null;
+    this.cooldownUntil = 0;
+  }
+
+  private subscribeCloudRoom(code: string): void {
+    const clean = normalizeDuelRoomCode(code);
+    if (!clean) return;
+    this.detachCloudOpenRooms();
+    this.detachCloudRoom();
+    this.activeRoomCode = clean;
+
+    this.roomUnsub = this.cloud.subscribeRoom(clean, {
+      onRoom: (next) => {
+        if (this.destroyed || this.activeRoomCode !== clean) return;
+        this.applyRoomSnapshot(next);
+        this.scheduleCloudPhaseTransitions(next);
+      },
+      onMissing: () => {
+        if (this.destroyed || this.activeRoomCode !== clean) return;
+        this.detachCloudRoom();
+        if (this.isActiveScreen) {
+          this.attachCloudOpenRooms();
+          this.render();
+        }
+      },
+      onRematch: (nextCode) => {
+        if (this.destroyed || this.activeRoomCode !== clean || this.room?.status !== "finished") {
+          return;
+        }
+        window.setTimeout(() => {
+          if (!this.destroyed && this.activeRoomCode === clean) {
+            void this.joinCloudRoom(nextCode);
+          }
+        }, 0);
+      },
+    });
+  }
+
+  private scheduleCloudPhaseTransitions(room: DuelRoomState): void {
+    this.clearPhaseTimer();
+    if (this.useCustomWs) return;
+    const isHost = room.hostId === this.myPlayerId;
+    const graceMs = isHost ? 20 : 1200;
+
+    if (room.status === "countdown") {
+      const delay = Math.max(0, room.countdownEndsAt - this.getServerNow()) + graceMs;
+      this.phaseTimer = window.setTimeout(() => {
+        if (this.destroyed || this.activeRoomCode !== room.code || this.room?.status !== "countdown") {
+          return;
+        }
+        void this.cloud.advanceFromCountdown(room.code).catch(() => {});
+      }, delay);
+      return;
+    }
+
+    if (room.status === "playing") {
+      const idx = room.roundIdx;
+      const delay = Math.max(0, room.roundDeadlineAt - this.getServerNow()) + graceMs;
+      this.phaseTimer = window.setTimeout(() => {
+        if (
+          this.destroyed ||
+          this.activeRoomCode !== room.code ||
+          this.room?.status !== "playing" ||
+          this.room.roundIdx !== idx
+        ) {
+          return;
+        }
+        void this.cloud.finishRoundTimeout(room.code, idx).catch(() => {});
+      }, delay);
+      return;
+    }
+
+    if (room.status === "round_end") {
+      const idx = room.roundIdx;
+      const delay = DUEL_ROUND_PAUSE_MS + graceMs;
+      this.phaseTimer = window.setTimeout(() => {
+        if (
+          this.destroyed ||
+          this.activeRoomCode !== room.code ||
+          this.room?.status !== "round_end" ||
+          this.room.roundIdx !== idx
+        ) {
+          return;
+        }
+        void this.cloud.advanceFromRoundEnd(room.code, idx).catch(() => {});
+      }, delay);
+    }
+  }
+
+  private formatActionError(err: unknown): string {
+    if (err instanceof DuelActionError) {
+      return err.message;
+    }
+    if (err instanceof Error) {
+      if (err.message.includes("Quota exceeded")) {
+        return "Cloud matchmaking daily quota reached. Please try again later.";
+      }
+      return err.message;
+    }
+    return "Action failed. Please try again.";
+  }
+
+  private async joinCloudRoom(code: string): Promise<void> {
+    if (this.busyAction) return;
+    this.busyAction = true;
+    this.errorMessage = null;
+    try {
+      const joined = await this.cloud.joinRoom(code, {
+        name: this.nickname.trim() || "Explorer",
+        avatar: this.getAvatar(),
+      });
+      if (!this.destroyed) {
+        this.subscribeCloudRoom(joined);
+      }
+    } catch (err) {
+      if (!this.destroyed) {
+        this.errorMessage = this.formatActionError(err);
+      }
+    } finally {
+      this.busyAction = false;
+      if (!this.destroyed && this.isActiveScreen) this.render();
+    }
+  }
+
+  private async triggerGoogleSignIn(): Promise<void> {
+    if (this.signingIn) return;
+    this.signingIn = true;
+    this.errorMessage = null;
+    if (this.isActiveScreen) this.render();
+    try {
+      await this.cloud.signIn();
+    } catch (err) {
+      if (!this.destroyed) {
+        this.errorMessage = err instanceof Error ? err.message : "Sign-in cancelled or failed.";
+      }
+    } finally {
+      this.signingIn = false;
+      if (!this.destroyed && this.isActiveScreen) this.render();
+    }
+  }
+
   private getWsUrl(): string {
     const custom = import.meta.env.VITE_DUEL_WS_URL as string | undefined;
-    if (custom && typeof custom === "string" && custom.trim()) {
-      return custom.trim();
-    }
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    return `${proto}//${window.location.host}/ws/duel`;
+    return custom && typeof custom === "string" ? custom.trim() : "";
   }
 
   private ensureConnected(): void {
     if (this.destroyed) return;
+
+    if (!this.useCustomWs) {
+      if (this.authUnsub) return;
+      this.connState = "connecting";
+      this.authUnsub = this.cloud.subscribeAuth((snap) => {
+        if (this.destroyed) return;
+        this.authReady = snap.authReady;
+        this.authUser = snap.user;
+
+        if (snap.user && snap.user.emailVerified) {
+          this.myPlayerId = snap.user.uid;
+          this.connState = "connected";
+          this.errorMessage = null;
+          this.syncNicknameDefault();
+          if (this.isActiveScreen && !this.activeRoomCode) {
+            this.attachCloudOpenRooms();
+          }
+          if (this.pendingJoinCode && !this.activeRoomCode) {
+            const pending = this.pendingJoinCode;
+            this.pendingJoinCode = null;
+            void this.joinCloudRoom(pending);
+            return;
+          }
+        } else {
+          this.myPlayerId = null;
+          this.connState = "needs_auth";
+          this.openRooms = [];
+          this.detachCloudOpenRooms();
+          this.detachCloudRoom();
+        }
+        if (this.isActiveScreen) this.render();
+      });
+      return;
+    }
+
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
@@ -371,9 +582,219 @@ export class DuelController {
   }
 
   private send(payload: Record<string, unknown>): boolean {
+    if (!this.useCustomWs) {
+      void this.handleCloudAction(payload);
+      return true;
+    }
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     this.ws.send(JSON.stringify(payload));
     return true;
+  }
+
+  private async handleCloudAction(msg: Record<string, unknown>): Promise<void> {
+    const type = typeof msg.type === "string" ? msg.type : "";
+    const lang = this.cb.getLang();
+
+    if (type === "typing") {
+      // Avoid per-keystroke Firestore writes to preserve quota cleanly
+      return;
+    }
+
+    if (type === "leave_room") {
+      const code = this.activeRoomCode;
+      this.detachCloudRoom();
+      this.attachCloudOpenRooms();
+      if (this.isActiveScreen) this.render();
+      if (code) {
+        void this.cloud.leaveRoom(code).catch(() => {});
+      }
+      return;
+    }
+
+    if (type === "guess") {
+      if (!this.activeRoomCode || this.room?.status !== "playing") return;
+      const answer = typeof msg.answer === "string" ? msg.answer : "";
+      try {
+        const res = await this.cloud.submitGuess(this.activeRoomCode, answer, lang);
+        if (!res.ok && !this.destroyed && this.room?.status === "playing") {
+          this.cooldownUntil = Date.now() + DUEL_WRONG_COOLDOWN_MS;
+          this.feedbackMessage = t("duelWrongCooldown", lang);
+          this.refreshFeedbackUI();
+          if (this.playInputEl) {
+            this.playInputEl.classList.add("duel-shake");
+            window.setTimeout(() => this.playInputEl?.classList.remove("duel-shake"), 320);
+          }
+        }
+      } catch (err) {
+        if (!this.destroyed) {
+          this.errorMessage = this.formatActionError(err);
+          if (this.isActiveScreen) this.render();
+        }
+      }
+      return;
+    }
+
+    if (this.busyAction) return;
+
+    if (type === "create_room") {
+      this.busyAction = true;
+      this.errorMessage = null;
+      if (this.isActiveScreen) this.render();
+      try {
+        const code = await this.cloud.createRoom({
+          isPublic: Boolean(msg.isPublic),
+          mode: this.draftMode,
+          inputMode: this.draftInputMode,
+          region: parseDuelRegion(msg.region),
+          totalRounds: parseDuelRounds(msg.totalRounds),
+          name: typeof msg.name === "string" ? msg.name : this.nickname,
+          avatar: typeof msg.avatar === "string" ? msg.avatar : this.getAvatar(),
+        });
+        if (!this.destroyed) this.subscribeCloudRoom(code);
+      } catch (err) {
+        if (!this.destroyed) this.errorMessage = this.formatActionError(err);
+      } finally {
+        this.busyAction = false;
+        if (!this.destroyed && this.isActiveScreen) this.render();
+      }
+      return;
+    }
+
+    if (type === "quick_match") {
+      this.busyAction = true;
+      this.errorMessage = null;
+      if (this.isActiveScreen) this.render();
+      try {
+        const code = await this.cloud.quickMatch({
+          mode: this.draftMode,
+          inputMode: this.draftInputMode,
+          region: parseDuelRegion(msg.region),
+          totalRounds: parseDuelRounds(msg.totalRounds),
+          name: typeof msg.name === "string" ? msg.name : this.nickname,
+          avatar: typeof msg.avatar === "string" ? msg.avatar : this.getAvatar(),
+        });
+        if (!this.destroyed) this.subscribeCloudRoom(code);
+      } catch (err) {
+        if (!this.destroyed) this.errorMessage = this.formatActionError(err);
+      } finally {
+        this.busyAction = false;
+        if (!this.destroyed && this.isActiveScreen) this.render();
+      }
+      return;
+    }
+
+    if (type === "join_room") {
+      const code = normalizeDuelRoomCode(msg.code);
+      if (!code || code.length !== 6) {
+        this.errorMessage = "Enter a valid 6-character room code.";
+        if (this.isActiveScreen) this.render();
+        return;
+      }
+      await this.joinCloudRoom(code);
+      return;
+    }
+
+    if (type === "update_settings" && this.activeRoomCode) {
+      try {
+        await this.cloud.updateSettings(this.activeRoomCode, {
+          mode: msg.mode as DuelMode | undefined,
+          inputMode: msg.inputMode as DuelInputMode | undefined,
+          region: msg.region as ("ALL" | RegionId) | undefined,
+          totalRounds: typeof msg.totalRounds === "number" ? msg.totalRounds : undefined,
+        });
+      } catch (err) {
+        if (!this.destroyed) {
+          this.errorMessage = this.formatActionError(err);
+          if (this.isActiveScreen) this.render();
+        }
+      }
+      return;
+    }
+
+    if (type === "toggle_ready" && this.activeRoomCode) {
+      this.busyAction = true;
+      try {
+        await this.cloud.toggleReady(this.activeRoomCode);
+      } catch (err) {
+        if (!this.destroyed) this.errorMessage = this.formatActionError(err);
+      } finally {
+        this.busyAction = false;
+        if (!this.destroyed && this.isActiveScreen) this.render();
+      }
+      return;
+    }
+
+    if (type === "start_game" && this.activeRoomCode) {
+      this.busyAction = true;
+      this.errorMessage = null;
+      try {
+        await this.cloud.startGame(this.activeRoomCode);
+      } catch (err) {
+        if (!this.destroyed) this.errorMessage = this.formatActionError(err);
+      } finally {
+        this.busyAction = false;
+        if (!this.destroyed && this.isActiveScreen) this.render();
+      }
+      return;
+    }
+
+    if (type === "rematch" && this.room) {
+      this.busyAction = true;
+      this.errorMessage = null;
+      const oldRoom = this.room;
+      try {
+        const nextCode = await this.cloud.createOrJoinRematch(oldRoom, {
+          name: this.nickname.trim() || "Explorer",
+          avatar: this.getAvatar(),
+        });
+        if (!this.destroyed) {
+          this.subscribeCloudRoom(nextCode);
+        }
+      } catch (err) {
+        if (!this.destroyed) this.errorMessage = this.formatActionError(err);
+      } finally {
+        this.busyAction = false;
+        if (!this.destroyed && this.isActiveScreen) this.render();
+      }
+    }
+  }
+
+  private applyRoomSnapshot(next: DuelRoomState): void {
+    const lang = this.cb.getLang();
+    this.clockOffsetMs = next.serverNow - Date.now();
+    const prevStatus = this.room?.status;
+    const prevRoundIdx = this.room?.roundIdx;
+    this.room = next;
+
+    if (prevStatus !== next.status || prevRoundIdx !== next.roundIdx) {
+      this.feedbackMessage = null;
+      this.cooldownUntil = 0;
+    }
+
+    if (next.status === "finished") {
+      const matchKey = `${next.code}:${next.totalRounds}:${next.roundHistory.length}`;
+      if (this.recordedMatchKey !== matchKey) {
+        this.recordedMatchKey = matchKey;
+        this.saveMatchToLocalStats(next);
+        this.cb.mascot.say("quizDone");
+      }
+    } else if (next.status === "lobby") {
+      this.recordedMatchKey = null;
+    }
+
+    if (!this.isActiveScreen) return;
+
+    const nextPlayKey = `${next.code}:${next.status}:${next.roundIdx}`;
+    if (
+      next.status === "playing" &&
+      this.renderedPlayKey === nextPlayKey &&
+      this.scoreboardHost
+    ) {
+      this.renderScoreboard(this.scoreboardHost, next, lang);
+      return;
+    }
+
+    this.render();
   }
 
   private handleServerMessage(msg: Record<string, unknown>): void {
@@ -440,41 +861,7 @@ export class DuelController {
     }
 
     if (type === "room:state" && msg.room && typeof msg.room === "object") {
-      const next = msg.room as DuelRoomState;
-      this.clockOffsetMs = next.serverNow - Date.now();
-      const prevStatus = this.room?.status;
-      const prevRoundIdx = this.room?.roundIdx;
-      this.room = next;
-
-      if (prevStatus !== next.status || prevRoundIdx !== next.roundIdx) {
-        this.feedbackMessage = null;
-        this.cooldownUntil = 0;
-      }
-
-      if (next.status === "finished") {
-        const matchKey = `${next.code}:${next.totalRounds}:${next.roundHistory.length}`;
-        if (this.recordedMatchKey !== matchKey) {
-          this.recordedMatchKey = matchKey;
-          this.saveMatchToLocalStats(next);
-          this.cb.mascot.say("quizDone");
-        }
-      } else if (next.status === "lobby") {
-        this.recordedMatchKey = null;
-      }
-
-      if (!this.isActiveScreen) return;
-
-      const nextPlayKey = `${next.code}:${next.status}:${next.roundIdx}`;
-      if (
-        next.status === "playing" &&
-        this.renderedPlayKey === nextPlayKey &&
-        this.scoreboardHost
-      ) {
-        this.renderScoreboard(this.scoreboardHost, next, lang);
-        return;
-      }
-
-      this.render();
+      this.applyRoomSnapshot(msg.room as DuelRoomState);
     }
   }
 
@@ -492,6 +879,9 @@ export class DuelController {
   }
 
   private getServerNow(): number {
+    if (!this.useCustomWs) {
+      return this.cloud.getServerNow();
+    }
     return Date.now() + this.clockOffsetMs;
   }
 
@@ -550,20 +940,47 @@ export class DuelController {
     dot.className =
       this.connState === "connected"
         ? "w-2.5 h-2.5 rounded-full bg-[#2f8545] inline-block"
-        : this.connState === "connecting"
+        : this.connState === "connecting" || this.connState === "needs_auth"
           ? "w-2.5 h-2.5 rounded-full bg-[#b57b14] inline-block animate-pulse"
           : "w-2.5 h-2.5 rounded-full bg-[#a63426] inline-block";
     const connTxt = document.createElement("span");
     connTxt.textContent =
       this.connState === "connected"
         ? t("duelConnected", lang)
-        : this.connState === "connecting"
-          ? t("duelConnecting", lang)
-          : t("duelOffline", lang);
+        : this.connState === "needs_auth"
+          ? t("duelSignInStatus", lang)
+          : this.connState === "connecting"
+            ? t("duelConnecting", lang)
+            : t("duelOffline", lang);
     connLeft.append(dot, connTxt);
     connBar.appendChild(connLeft);
 
-    if (this.connState === "offline") {
+    if (!this.useCustomWs && this.connState === "needs_auth") {
+      const signInBtn = document.createElement("button");
+      signInBtn.type = "button";
+      signInBtn.className = "btn-primary btn-sm";
+      signInBtn.disabled = this.signingIn;
+      signInBtn.textContent = this.signingIn ? t("duelSigningIn", lang) : t("duelSignInBtn", lang);
+      signInBtn.addEventListener("click", () => {
+        void this.triggerGoogleSignIn();
+      });
+      connBar.appendChild(signInBtn);
+    } else if (!this.useCustomWs && this.connState === "connected" && this.authUser) {
+      const rightAuth = document.createElement("div");
+      rightAuth.className = "flex items-center gap-2";
+      const acctLbl = document.createElement("span");
+      acctLbl.className = "text-xs text-[var(--muted)] font-medium";
+      acctLbl.textContent = this.authUser.displayName || this.authUser.email || "";
+      const outBtn = document.createElement("button");
+      outBtn.type = "button";
+      outBtn.className = "btn-secondary btn-sm";
+      outBtn.textContent = t("duelSignOutBtn", lang);
+      outBtn.addEventListener("click", () => {
+        void this.cloud.signOutUser();
+      });
+      rightAuth.append(acctLbl, outBtn);
+      connBar.appendChild(rightAuth);
+    } else if (this.connState === "offline") {
       const retryBtn = document.createElement("button");
       retryBtn.type = "button";
       retryBtn.className = "btn-secondary btn-sm";
@@ -572,6 +989,14 @@ export class DuelController {
       connBar.appendChild(retryBtn);
     }
     this.root.appendChild(connBar);
+
+    if (this.pendingJoinCode && this.connState === "needs_auth") {
+      const invBox = document.createElement("div");
+      invBox.className =
+        "mb-4 rounded-xl px-4 py-2.5 text-xs font-semibold text-[#5e3b07] bg-[rgba(181,123,20,0.14)] border border-[rgba(181,123,20,0.35)]";
+      invBox.textContent = t("duelPendingInviteNote", lang, { code: this.pendingJoinCode });
+      this.root.appendChild(invBox);
+    }
 
     if (this.errorMessage) {
       const errBox = document.createElement("div");
@@ -598,7 +1023,7 @@ export class DuelController {
     namePanel.append(nameLbl, nameInp);
     this.root.appendChild(namePanel);
 
-    const isConnected = this.connState === "connected";
+    const isConnected = this.connState === "connected" && !this.busyAction;
     const grid = document.createElement("div");
     grid.className = "grid-2 mb-4";
 

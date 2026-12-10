@@ -1,7 +1,7 @@
-import { AC_CODE_TO_STATE } from "./areaCodes.ts";
-import { COUNTRY_BY_CODE, SUBS } from "./countries.ts";
+import { AC_STATES, AC_CODE_TO_STATE } from "./areaCodes.ts";
+import { COUNTRY_BY_CODE, SUBS, getActiveCountries } from "./countries.ts";
 import { COUNTRY_FACTS } from "./countryFacts.ts";
-import { US_STATE_BY_ID } from "./usStates.ts";
+import { US_STATES, US_STATE_BY_ID } from "./usStates.ts";
 import {
   isAreaCodeStateCorrect,
   isCapitalCorrect,
@@ -10,7 +10,7 @@ import {
   norm,
   normJa,
 } from "../i18n.ts";
-import type { CountryFact, Lang, UsStateItem } from "../types.ts";
+import type { Country, CountryFact, Lang, RegionId, UsStateItem } from "../types.ts";
 
 export type DuelCategory =
   | "flag"
@@ -28,6 +28,86 @@ export type DuelCategory =
 
 export type RoundKind = Exclude<DuelCategory, "mixed">;
 export type DuelInputMode = "type" | "mc";
+export type DuelStatus = "lobby" | "countdown" | "playing" | "round_end" | "finished";
+
+export interface DuelRound {
+  kind: RoundKind;
+  code: string;
+  options: string[];
+}
+
+export interface RoundHistoryEntry {
+  round: number;
+  kind: RoundKind;
+  code: string;
+  winnerId: string | null;
+  winnerName: string | null;
+  reactionMs: number | null;
+}
+
+export interface DuelPlayerInfo {
+  id: string;
+  name: string;
+  avatar: string;
+  score: number;
+  correctCount: number;
+  fastestMs: number | null;
+  avgMs: number | null;
+  ready: boolean;
+  connected: boolean;
+  isTyping: boolean;
+}
+
+export interface DuelRoomState {
+  code: string;
+  hostId: string;
+  isPublic: boolean;
+  status: DuelStatus;
+  mode: DuelCategory;
+  inputMode: DuelInputMode;
+  region: "ALL" | RegionId;
+  totalRounds: number;
+  roundIdx: number;
+  serverNow: number;
+  countdownEndsAt: number;
+  roundStartedAt: number;
+  roundDeadlineAt: number;
+  roundWinnerId: string | null;
+  roundWinnerName: string | null;
+  roundWinnerMs: number | null;
+  currentRound: DuelRound | null;
+  roundHistory: RoundHistoryEntry[];
+  players: DuelPlayerInfo[];
+}
+
+export interface OpenRoomSummary {
+  code: string;
+  hostName: string;
+  mode: DuelCategory;
+  inputMode: DuelInputMode;
+  region: "ALL" | RegionId;
+  totalRounds: number;
+  playerCount: number;
+}
+
+export const DUEL_ROUND_LIMIT_MS = 18_000;
+export const DUEL_COUNTDOWN_MS = 3_000;
+export const DUEL_ROUND_PAUSE_MS = 2_400;
+export const DUEL_WRONG_COOLDOWN_MS = 650;
+export const DUEL_MAX_PLAYERS = 6;
+const DUEL_ROOM_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+export const VALID_DUEL_REGIONS = new Set<string>([
+  "ALL",
+  "Africa",
+  "Asia",
+  "Europe",
+  "North America",
+  "South America",
+  "Caribbean",
+  "Oceania",
+]);
+export const VALID_DUEL_ROUNDS = new Set<number>([5, 7, 10, 15]);
 
 export const ALL_DUEL_MODES: DuelCategory[] = [
   "flag",
@@ -62,6 +142,191 @@ const VALID_MODE_SET = new Set<string>(ALL_DUEL_MODES);
 
 export function parseDuelMode(val: unknown): DuelCategory {
   return typeof val === "string" && VALID_MODE_SET.has(val) ? (val as DuelCategory) : "flag";
+}
+
+export function parseDuelInputMode(val: unknown): DuelInputMode {
+  return val === "mc" ? "mc" : "type";
+}
+
+export function parseDuelRegion(val: unknown): "ALL" | RegionId {
+  return typeof val === "string" && VALID_DUEL_REGIONS.has(val) ? (val as "ALL" | RegionId) : "ALL";
+}
+
+export function parseDuelRounds(val: unknown): number {
+  const n = typeof val === "number" ? val : Number(val);
+  return VALID_DUEL_ROUNDS.has(n) ? n : 7;
+}
+
+export function normalizeDuelRoomCode(val: unknown): string {
+  if (typeof val !== "string") return "";
+  return val.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
+}
+
+export function generateDuelRoomCode(): string {
+  let code = "";
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    const bytes = new Uint8Array(6);
+    globalThis.crypto.getRandomValues(bytes);
+    for (let i = 0; i < 6; i++) {
+      code += DUEL_ROOM_CHARS[bytes[i] % DUEL_ROOM_CHARS.length];
+    }
+    return code;
+  }
+  for (let i = 0; i < 6; i++) {
+    code += DUEL_ROOM_CHARS[Math.floor(Math.random() * DUEL_ROOM_CHARS.length)];
+  }
+  return code;
+}
+
+function shuffleArr<T>(arr: T[]): T[] {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    let j: number;
+    if (typeof globalThis.crypto?.getRandomValues === "function") {
+      const buf = new Uint32Array(1);
+      globalThis.crypto.getRandomValues(buf);
+      j = buf[0] % (i + 1);
+    } else {
+      j = Math.floor(Math.random() * (i + 1));
+    }
+    const tmp = a[i];
+    a[i] = a[j];
+    a[j] = tmp;
+  }
+  return a;
+}
+
+const ALL_AC_PAIRS: { code: string; stateId: string }[] = AC_STATES.flatMap((st) =>
+  st.codes.map((code) => ({ code, stateId: st.id }))
+);
+
+function buildSingleDuelRound(
+  kind: RoundKind,
+  inputMode: DuelInputMode,
+  regionPool: Country[],
+  allCountries: Country[],
+  usedTargets: Set<string>
+): DuelRound {
+  if (kind === "us") {
+    const fresh = shuffleArr(US_STATES.filter((s) => !usedTargets.has(`us:${s.id}`)));
+    const st = (fresh.length > 0 ? fresh : shuffleArr(US_STATES))[0];
+    usedTargets.add(`us:${st.id}`);
+    let options: string[] = [];
+    if (inputMode === "mc") {
+      const dist = shuffleArr(US_STATES.filter((x) => x.id !== st.id))
+        .slice(0, 3)
+        .map((x) => x.id);
+      options = shuffleArr([st.id, ...dist]);
+    }
+    return { kind, code: st.id, options };
+  }
+
+  if (kind === "ac") {
+    const fresh = shuffleArr(ALL_AC_PAIRS.filter((p) => !usedTargets.has(`ac:${p.code}`)));
+    const item = (fresh.length > 0 ? fresh : shuffleArr(ALL_AC_PAIRS))[0];
+    usedTargets.add(`ac:${item.code}`);
+    let options: string[] = [];
+    if (inputMode === "mc") {
+      const dist = shuffleArr(AC_STATES.filter((x) => x.id !== item.stateId))
+        .slice(0, 3)
+        .map((x) => x.id);
+      options = shuffleArr([item.stateId, ...dist]);
+    }
+    return { kind, code: item.code, options };
+  }
+
+  const needsFact =
+    kind === "curr" || kind === "dial" || kind === "lang" || kind === "tld" || kind === "drive";
+  const isEligible = (c: Country): boolean => {
+    if (kind === "cap" && !c.capEn) return false;
+    if (needsFact && !COUNTRY_FACTS[c.code]) return false;
+    return true;
+  };
+
+  const scopedEligible = regionPool.filter(isEligible);
+  const allEligible = allCountries.filter(isEligible);
+  const basePool = scopedEligible.length >= 4 ? scopedEligible : allEligible;
+  const fresh = shuffleArr(basePool.filter((c) => !usedTargets.has(`${kind}:${c.code}`)));
+  const country = (fresh.length > 0 ? fresh : shuffleArr(basePool))[0];
+  usedTargets.add(`${kind}:${country.code}`);
+
+  let options: string[] = [];
+  if (kind === "drive") {
+    options = ["L", "R"];
+  } else if (inputMode === "mc") {
+    if (kind === "sub") {
+      const distSubs = shuffleArr(SUBS.filter((s) => s.id !== country.subRegion))
+        .slice(0, 3)
+        .map((s) => s.id);
+      options = shuffleArr([country.subRegion, ...distSubs]);
+    } else {
+      const f = COUNTRY_FACTS[country.code];
+      const sameReg = shuffleArr(
+        basePool.filter((c) => c.code !== country.code && c.region === country.region)
+      );
+      const fallback = shuffleArr(allEligible.filter((c) => c.code !== country.code));
+      const distractors: string[] = [];
+      const seenLabels = new Set<string>();
+      const targetToks = f
+        ? new Set(f.langsEn.split(/[,/]/).map((s) => norm(s)).filter(Boolean))
+        : new Set<string>();
+
+      for (const cand of [...sameReg, ...fallback]) {
+        if (distractors.includes(cand.code)) continue;
+        const cf = COUNTRY_FACTS[cand.code];
+        if (kind === "curr" && f && cf) {
+          if (cf.currencyCode === f.currencyCode || norm(cf.currencyEn) === norm(f.currencyEn)) {
+            continue;
+          }
+          if (seenLabels.has(cf.currencyCode)) continue;
+          seenLabels.add(cf.currencyCode);
+        } else if (kind === "dial" && f && cf) {
+          if (cf.dialCode === f.dialCode || seenLabels.has(cf.dialCode)) continue;
+          seenLabels.add(cf.dialCode);
+        } else if (kind === "lang" && f && cf) {
+          const candToks = cf.langsEn.split(/[,/]/).map((s) => norm(s)).filter(Boolean);
+          if (candToks.some((tk) => targetToks.has(tk))) continue;
+          const lbl = norm(cf.langsEn);
+          if (seenLabels.has(lbl)) continue;
+          seenLabels.add(lbl);
+        }
+        distractors.push(cand.code);
+        if (distractors.length >= 3) break;
+      }
+      options = shuffleArr([country.code, ...distractors]);
+    }
+  }
+
+  return {
+    kind,
+    code: country.code,
+    options,
+  };
+}
+
+export function buildDuelRounds(opts: {
+  mode: DuelCategory;
+  inputMode: DuelInputMode;
+  region: "ALL" | RegionId;
+  totalRounds: number;
+}): DuelRound[] {
+  const allActive = getActiveCountries("197");
+  const scoped =
+    opts.region === "ALL" ? allActive : allActive.filter((c) => c.region === opts.region);
+  const pool = scoped.length >= 4 ? scoped : allActive;
+  const usedTargets = new Set<string>();
+
+  const kindsPool: RoundKind[] =
+    opts.mode === "mixed"
+      ? shuffleArr(opts.region === "ALL" ? ALL_ROUND_KINDS : COUNTRY_ROUND_KINDS)
+      : [opts.mode];
+
+  const rounds: DuelRound[] = [];
+  for (let i = 0; i < opts.totalRounds; i++) {
+    const kind = kindsPool[i % kindsPool.length];
+    rounds.push(buildSingleDuelRound(kind, opts.inputMode, pool, allActive, usedTargets));
+  }
+  return rounds;
 }
 
 export function isCurrencyMatch(input: string, f: CountryFact, lang: Lang): boolean {

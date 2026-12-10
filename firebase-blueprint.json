@@ -1,0 +1,193 @@
+{
+  "entities": {
+    "DuelRoom": {
+      "title": "DuelRoom",
+      "description": "Real-time multiplayer geography duel room supporting 2-6 players, matchmaking lobbies, countdown synchronization, atomic buzz-in scoring, and round history.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "6-character uppercase alphanumeric room code matching document ID.",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]{6}$"
+        },
+        "hostId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the current room host.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "description": "Display nickname of the room host.",
+          "minLength": 1,
+          "maxLength": 28
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether the room appears in public Open Lobbies and Quick Match."
+        },
+        "status": {
+          "type": "string",
+          "description": "Current lifecycle state of the duel room.",
+          "enum": ["lobby", "countdown", "playing", "round_end", "finished"],
+          "maxLength": 12
+        },
+        "mode": {
+          "type": "string",
+          "description": "Duel quiz category.",
+          "enum": ["flag", "map", "cap", "curr", "dial", "lang", "tld", "drive", "sub", "us", "ac", "mixed"],
+          "maxLength": 8
+        },
+        "inputMode": {
+          "type": "string",
+          "description": "Answer input style.",
+          "enum": ["type", "mc"],
+          "maxLength": 4
+        },
+        "region": {
+          "type": "string",
+          "description": "Region filter scope or ALL.",
+          "enum": ["ALL", "Africa", "Asia", "Europe", "North America", "South America", "Caribbean", "Oceania"],
+          "maxLength": 20
+        },
+        "totalRounds": {
+          "type": "integer",
+          "description": "Configured round count (5 to 15)."
+        },
+        "roundIdx": {
+          "type": "integer",
+          "description": "Zero-based index of the current round."
+        },
+        "countdownEndsAt": {
+          "type": "integer",
+          "description": "Epoch milliseconds when pre-match countdown finishes."
+        },
+        "roundStartedAt": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the active round began."
+        },
+        "roundDeadlineAt": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the active round times out."
+        },
+        "roundWinnerId": {
+          "type": "string",
+          "description": "UID of the player who won the current round, or empty string.",
+          "maxLength": 128
+        },
+        "roundWinnerName": {
+          "type": "string",
+          "description": "Display name of the round winner, or empty string.",
+          "maxLength": 28
+        },
+        "roundWinnerMs": {
+          "type": "integer",
+          "description": "Winner reaction time in milliseconds, or -1 if none."
+        },
+        "rounds": {
+          "type": "array",
+          "description": "Pre-generated sequence of round prompts and MC options (max 15)."
+        },
+        "roundHistory": {
+          "type": "array",
+          "description": "Completed round summaries (max 15)."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list of Firebase Auth UIDs currently in the room (1 to 6)."
+        },
+        "playerCount": {
+          "type": "integer",
+          "description": "Count of active players in the room (1 to 6, equals memberUids.length)."
+        },
+        "players": {
+          "type": "object",
+          "description": "Map keyed by player UID storing nickname, avatar, ready state, and score metrics (max 6 entries)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the room was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest room mutation."
+        }
+      },
+      "required": [
+        "code",
+        "hostId",
+        "hostName",
+        "isPublic",
+        "status",
+        "mode",
+        "inputMode",
+        "region",
+        "totalRounds",
+        "roundIdx",
+        "countdownEndsAt",
+        "roundStartedAt",
+        "roundDeadlineAt",
+        "roundWinnerId",
+        "roundWinnerName",
+        "roundWinnerMs",
+        "rounds",
+        "roundHistory",
+        "memberUids",
+        "playerCount",
+        "players",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RematchInvite": {
+      "title": "RematchInvite",
+      "description": "Pointer written by a participant of a finished duel room to redirect players atomically to a freshly created rematch room.",
+      "type": "object",
+      "properties": {
+        "nextCode": {
+          "type": "string",
+          "description": "Room code of the newly created rematch room.",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]{6}$"
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "Firebase Auth UID of the participant who started the rematch.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when rematch invite was created."
+        }
+      },
+      "required": [
+        "nextCode",
+        "createdBy",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/duel_rooms/{roomCode}": {
+      "schema": {
+        "$ref": "#/entities/DuelRoom"
+      },
+      "description": "Live multiplayer Duel rooms for public matchmaking and invite-code lobbies."
+    },
+    "/duel_rooms/{roomCode}/rematches/{rematchId}": {
+      "schema": {
+        "$ref": "#/entities/RematchInvite"
+      },
+      "description": "Atomic rematch handoff document linked from a finished DuelRoom."
+    }
+  }
+}

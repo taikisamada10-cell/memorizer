@@ -1,0 +1,320 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(code) {
+      return isValidId(code) && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidPlayerEntry(entry, expectedUid) {
+      return entry is map
+        && entry.keys().hasAll(['id', 'name', 'avatar', 'score', 'correctCount', 'fastestMs', 'totalReactionMs', 'ready'])
+        && entry.keys().hasOnly(['id', 'name', 'avatar', 'score', 'correctCount', 'fastestMs', 'totalReactionMs', 'ready'])
+        && isValidId(entry.id)
+        && entry.id == expectedUid
+        && entry.name is string && entry.name.size() >= 1 && entry.name.size() <= 28
+        && entry.avatar is string && entry.avatar.size() >= 1 && entry.avatar.size() <= 64
+        && entry.score is int && entry.score >= 0 && entry.score <= 15
+        && entry.correctCount is int && entry.correctCount >= 0 && entry.correctCount <= 15
+        && entry.fastestMs is int && entry.fastestMs >= -1 && entry.fastestMs <= 60000
+        && entry.totalReactionMs is int && entry.totalReactionMs >= 0 && entry.totalReactionMs <= 900000
+        && entry.ready is bool;
+    }
+
+    function isValidDuelRoom(data, roomCode) {
+      return data.keys().hasAll([
+          'code', 'hostId', 'hostName', 'isPublic', 'status', 'mode', 'inputMode',
+          'region', 'totalRounds', 'roundIdx', 'countdownEndsAt', 'roundStartedAt',
+          'roundDeadlineAt', 'roundWinnerId', 'roundWinnerName', 'roundWinnerMs',
+          'rounds', 'roundHistory', 'memberUids', 'playerCount', 'players',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'hostId', 'hostName', 'isPublic', 'status', 'mode', 'inputMode',
+          'region', 'totalRounds', 'roundIdx', 'countdownEndsAt', 'roundStartedAt',
+          'roundDeadlineAt', 'roundWinnerId', 'roundWinnerName', 'roundWinnerMs',
+          'rounds', 'roundHistory', 'memberUids', 'playerCount', 'players',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidRoomCode(data.code) && data.code == roomCode
+        && isValidId(data.hostId)
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 28
+        && data.isPublic is bool
+        && data.status is string && data.status.size() <= 12
+        && data.status in ['lobby', 'countdown', 'playing', 'round_end', 'finished']
+        && data.mode is string && data.mode.size() <= 8
+        && data.mode in ['flag', 'map', 'cap', 'curr', 'dial', 'lang', 'tld', 'drive', 'sub', 'us', 'ac', 'mixed']
+        && data.inputMode is string && data.inputMode.size() <= 4
+        && data.inputMode in ['type', 'mc']
+        && data.region is string && data.region.size() >= 2 && data.region.size() <= 20
+        && data.region in ['ALL', 'Africa', 'Asia', 'Europe', 'North America', 'South America', 'Caribbean', 'Oceania']
+        && data.totalRounds is int && data.totalRounds >= 5 && data.totalRounds <= 15
+        && data.roundIdx is int && data.roundIdx >= 0 && data.roundIdx <= 15
+        && data.countdownEndsAt is int && data.countdownEndsAt >= 0
+        && data.roundStartedAt is int && data.roundStartedAt >= 0
+        && data.roundDeadlineAt is int && data.roundDeadlineAt >= 0
+        && data.roundWinnerId is string && data.roundWinnerId.size() <= 128
+        && (data.roundWinnerId == '' || isValidId(data.roundWinnerId))
+        && data.roundWinnerName is string && data.roundWinnerName.size() <= 28
+        && data.roundWinnerMs is int && data.roundWinnerMs >= -1 && data.roundWinnerMs <= 60000
+        && data.rounds is list && data.rounds.size() <= 15
+        && (data.rounds.size() == 0 || data.rounds[0] is map)
+        && data.roundHistory is list && data.roundHistory.size() <= 15
+        && (data.roundHistory.size() == 0 || data.roundHistory[0] is map)
+        && data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 6
+        && data.memberUids[0] is string && isValidId(data.memberUids[0])
+        && data.playerCount is int && data.playerCount >= 1 && data.playerCount <= 6
+        && data.playerCount == data.memberUids.size()
+        && data.players is map && data.players.size() >= 1 && data.players.size() <= 6
+        && data.players.keys().hasAll(data.memberUids)
+        && data.players.keys().hasOnly(data.memberUids)
+        && data.hostId in data.memberUids
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRematchInvite(data) {
+      return data.keys().hasAll(['nextCode', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['nextCode', 'createdBy', 'createdAt'])
+        && isValidRoomCode(data.nextCode)
+        && isValidId(data.createdBy)
+        && data.createdBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    // --- Action Helpers for /duel_rooms/{roomCode} ---
+    function onlySelfPlayerAdded() {
+      return incoming().players.diff(existing().players).addedKeys().hasOnly([request.auth.uid])
+        && incoming().players.diff(existing().players).removedKeys().size() == 0
+        && incoming().players.diff(existing().players).changedKeys().size() == 0
+        && isValidPlayerEntry(incoming().players[request.auth.uid], request.auth.uid);
+    }
+
+    function onlySelfPlayerRemoved(uid) {
+      return incoming().players.diff(existing().players).removedKeys().hasOnly([uid])
+        && incoming().players.diff(existing().players).addedKeys().size() == 0
+        && incoming().players.diff(existing().players).changedKeys().size() == 0;
+    }
+
+    function onlySelfPlayerChanged() {
+      return incoming().players.diff(existing().players).affectedKeys().hasOnly([request.auth.uid])
+        && isValidPlayerEntry(incoming().players[request.auth.uid], request.auth.uid);
+    }
+
+    function isHostUpdateSettings() {
+      return existing().status == 'lobby'
+        && existing().hostId == request.auth.uid
+        && incoming().status == 'lobby'
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'mode', 'inputMode', 'region', 'totalRounds', 'isPublic', 'updatedAt'
+        ]);
+    }
+
+    function isJoinRoom() {
+      return existing().status == 'lobby'
+        && existing().playerCount < 6
+        && !(request.auth.uid in existing().memberUids)
+        && (request.auth.uid in incoming().memberUids)
+        && incoming().memberUids.hasAll(existing().memberUids)
+        && incoming().memberUids.size() == existing().memberUids.size() + 1
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'memberUids', 'playerCount', 'players', 'updatedAt'
+        ])
+        && onlySelfPlayerAdded();
+    }
+
+    function isToggleReadyOrProfile() {
+      return existing().status == 'lobby'
+        && (request.auth.uid in existing().memberUids)
+        && incoming().status == 'lobby'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['players', 'updatedAt'])
+        && onlySelfPlayerChanged();
+    }
+
+    function isLeaveRoom() {
+      return (request.auth.uid in existing().memberUids)
+        && existing().memberUids.size() > 1
+        && !(request.auth.uid in incoming().memberUids)
+        && existing().memberUids.hasAll(incoming().memberUids)
+        && incoming().memberUids.size() == existing().memberUids.size() - 1
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'memberUids', 'playerCount', 'players', 'hostId', 'hostName', 'updatedAt'
+        ])
+        && onlySelfPlayerRemoved(request.auth.uid);
+    }
+
+    function isBeginCountdown() {
+      return existing().status == 'lobby'
+        && incoming().status == 'countdown'
+        && existing().playerCount >= 2
+        && (request.auth.uid in existing().memberUids)
+        && (existing().hostId == request.auth.uid || onlySelfPlayerChanged())
+        && incoming().roundIdx == 0
+        && incoming().rounds.size() == existing().totalRounds
+        && incoming().roundHistory.size() == 0
+        && incoming().roundWinnerId == ''
+        && incoming().roundWinnerName == ''
+        && incoming().roundWinnerMs == -1
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'roundIdx', 'rounds', 'roundHistory', 'roundWinnerId',
+            'roundWinnerName', 'roundWinnerMs', 'countdownEndsAt', 'updatedAt'
+          ])
+          || (
+            onlySelfPlayerChanged()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'roundIdx', 'rounds', 'roundHistory', 'roundWinnerId',
+              'roundWinnerName', 'roundWinnerMs', 'countdownEndsAt', 'players', 'updatedAt'
+            ])
+          )
+        );
+    }
+
+    function isStartRound() {
+      return (
+          (existing().status == 'countdown' && incoming().roundIdx == 0)
+          || (existing().status == 'round_end' && incoming().roundIdx == existing().roundIdx + 1)
+        )
+        && incoming().status == 'playing'
+        && (request.auth.uid in existing().memberUids)
+        && incoming().roundIdx < existing().rounds.size()
+        && incoming().roundWinnerId == ''
+        && incoming().roundWinnerName == ''
+        && incoming().roundWinnerMs == -1
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'roundIdx', 'roundStartedAt', 'roundDeadlineAt',
+          'roundWinnerId', 'roundWinnerName', 'roundWinnerMs', 'updatedAt'
+        ]);
+    }
+
+    function isWinRound() {
+      return existing().status == 'playing'
+        && existing().roundWinnerId == ''
+        && incoming().status == 'round_end'
+        && (request.auth.uid in existing().memberUids)
+        && incoming().roundWinnerId == request.auth.uid
+        && incoming().roundHistory.size() == existing().roundHistory.size() + 1
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'roundWinnerId', 'roundWinnerName', 'roundWinnerMs',
+          'roundHistory', 'players', 'updatedAt'
+        ])
+        && onlySelfPlayerChanged();
+    }
+
+    function isTimeoutRound() {
+      return existing().status == 'playing'
+        && existing().roundWinnerId == ''
+        && incoming().status == 'round_end'
+        && (request.auth.uid in existing().memberUids)
+        && incoming().roundWinnerId == ''
+        && incoming().roundWinnerName == ''
+        && incoming().roundWinnerMs == -1
+        && incoming().roundHistory.size() == existing().roundHistory.size() + 1
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'roundWinnerId', 'roundWinnerName', 'roundWinnerMs',
+          'roundHistory', 'updatedAt'
+        ]);
+    }
+
+    function isFinishMatch() {
+      return existing().status == 'round_end'
+        && incoming().status == 'finished'
+        && existing().roundIdx + 1 >= existing().rounds.size()
+        && (request.auth.uid in existing().memberUids)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+    }
+
+    match /duel_rooms/{roomCode} {
+      allow get: if isVerified() && isValidRoomCode(roomCode) && (
+        resource == null
+        || existing().status == 'lobby'
+        || existing().status == 'finished'
+        || request.auth.uid in existing().memberUids
+      );
+
+      allow list: if isVerified() && existing().isPublic == true && existing().status == 'lobby';
+
+      allow create: if isVerified()
+        && isValidRoomCode(roomCode)
+        && isValidDuelRoom(incoming(), roomCode)
+        && incoming().hostId == request.auth.uid
+        && incoming().status == 'lobby'
+        && incoming().roundIdx == 0
+        && incoming().rounds.size() == 0
+        && incoming().roundHistory.size() == 0
+        && incoming().roundWinnerId == ''
+        && incoming().roundWinnerName == ''
+        && incoming().roundWinnerMs == -1
+        && incoming().memberUids == [request.auth.uid]
+        && incoming().playerCount == 1
+        && isValidPlayerEntry(incoming().players[request.auth.uid], request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidRoomCode(roomCode)
+        && isValidDuelRoom(incoming(), roomCode)
+        && existing().status != 'finished'
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isHostUpdateSettings()
+          || isJoinRoom()
+          || isToggleReadyOrProfile()
+          || isLeaveRoom()
+          || isBeginCountdown()
+          || isStartRound()
+          || isWinRound()
+          || isTimeoutRound()
+          || isFinishMatch()
+        );
+
+      allow delete: if isVerified()
+        && isValidRoomCode(roomCode)
+        && existing().memberUids == [request.auth.uid];
+
+      match /rematches/{rematchId} {
+        allow get: if isVerified()
+          && isValidRoomCode(roomCode)
+          && isValidId(rematchId)
+          && request.auth.uid in get(/databases/$(database)/documents/duel_rooms/$(roomCode)).data.memberUids;
+
+        allow create: if isVerified()
+          && isValidRoomCode(roomCode)
+          && isValidId(rematchId)
+          && rematchId == 'next'
+          && isValidRematchInvite(incoming())
+          && get(/databases/$(database)/documents/duel_rooms/$(roomCode)).data.status == 'finished'
+          && request.auth.uid in get(/databases/$(database)/documents/duel_rooms/$(roomCode)).data.memberUids
+          && existsAfter(/databases/$(database)/documents/duel_rooms/$(incoming().nextCode));
+      }
+    }
+  }
+}

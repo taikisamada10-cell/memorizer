@@ -10,11 +10,10 @@ import { AC_STATES } from "./src/data/areaCodes.ts";
 import { COUNTRY_BY_CODE, SUBS, getActiveCountries } from "./src/data/countries.ts";
 import { COUNTRY_FACTS } from "./src/data/countryFacts.ts";
 import {
-  ALL_ROUND_KINDS,
-  COUNTRY_ROUND_KINDS,
   type DuelCategory,
   type DuelInputMode,
   type RoundKind,
+  buildDuelRounds,
   parseDuelMode,
   validateRoundGuess,
 } from "./src/data/duelLogic.ts";
@@ -270,23 +269,12 @@ function buildSingleRound(
 }
 
 function buildRounds(room: DuelRoom): DuelRound[] {
-  const allActive = getActiveCountries("197");
-  const scoped =
-    room.region === "ALL" ? allActive : allActive.filter((c) => c.region === room.region);
-  const pool = scoped.length >= 4 ? scoped : allActive;
-  const usedTargets = new Set<string>();
-
-  const kindsPool: RoundKind[] =
-    room.mode === "mixed"
-      ? shuffle(room.region === "ALL" ? ALL_ROUND_KINDS : COUNTRY_ROUND_KINDS)
-      : [room.mode];
-
-  const rounds: DuelRound[] = [];
-  for (let i = 0; i < room.totalRounds; i++) {
-    const kind = kindsPool[i % kindsPool.length];
-    rounds.push(buildSingleRound(kind, room.inputMode, pool, allActive, usedTargets));
-  }
-  return rounds;
+  return buildDuelRounds({
+    mode: room.mode,
+    inputMode: room.inputMode,
+    region: room.region,
+    totalRounds: room.totalRounds,
+  });
 }
 
 function sendJson(ws: WebSocket, payload: unknown): void {
