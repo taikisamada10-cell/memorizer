@@ -19,6 +19,7 @@ import {
 } from "./src/data/duelLogic.ts";
 import { US_STATES } from "./src/data/usStates.ts";
 import { norm } from "./src/i18n.ts";
+import { InMemoryDuelStore, handleDuelHttpRequest } from "./src/server/duelHttpEngine.ts";
 import type { Country, Lang, RegionId } from "./src/types.ts";
 
 dotenv.config();
@@ -705,12 +706,27 @@ function handleGuess(ws: WebSocket, sess: ClientSession, rawAnswer: unknown, raw
   }, ROUND_PAUSE_MS);
 }
 
+const httpDuelStore = new InMemoryDuelStore();
+
 async function startServer(): Promise<void> {
   const app = express();
   app.disable("x-powered-by");
+  app.use(express.json({ limit: "32kb" }));
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true, rooms: rooms.size, players: sessions.size });
+  });
+
+  app.all("/api/duel", async (req, res) => {
+    try {
+      const fullUrl = new URL(req.originalUrl || "/api/duel", "http://localhost");
+      const out = await handleDuelHttpRequest(req.method, fullUrl, req.body, httpDuelStore);
+      res.setHeader("cache-control", "no-store");
+      res.status(out.status).json(out.body);
+    } catch (err) {
+      console.error("Express /api/duel error:", err);
+      res.status(500).json({ ok: false, message: "Duel service error." });
+    }
   });
 
   const server = http.createServer(app);

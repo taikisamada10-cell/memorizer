@@ -1,4 +1,3 @@
-import type { Unsubscribe, User } from "firebase/auth";
 import { getAccountState } from "../accountSync";
 import { AC_CODE_TO_STATE, AC_STATE_BY_ID } from "../data/areaCodes";
 import { COUNTRY_BY_CODE } from "../data/countries";
@@ -9,7 +8,6 @@ import {
   DUEL_WRONG_COOLDOWN_MS,
   type DuelCategory,
   type DuelInputMode,
-  type DuelPlayerInfo,
   type DuelRoomState,
   type OpenRoomSummary,
   type RoundKind,
@@ -18,7 +16,6 @@ import {
   parseDuelRegion,
   parseDuelRounds,
 } from "../data/duelLogic";
-import { DuelActionError, DuelFirebaseClient } from "../duelFirebase";
 import { US_STATE_BY_ID } from "../data/usStates";
 import {
   capitalDisplayName,
@@ -79,25 +76,37 @@ function modeI18nKey(mode: DuelMode): string {
   }
 }
 
+const DUEL_TAB_PID_KEY = "georizeDuelTabPlayerId";
+
+function getOrCreateTabPlayerId(): string {
+  try {
+    const existing = window.sessionStorage.getItem(DUEL_TAB_PID_KEY);
+    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) return existing;
+    const next =
+      typeof window.crypto?.randomUUID === "function"
+        ? window.crypto.randomUUID()
+        : `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    window.sessionStorage.setItem(DUEL_TAB_PID_KEY, next);
+    return next;
+  } catch {
+    return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
 export class DuelController {
   private root: HTMLElement;
   private cb: DuelCallbacks;
 
-  private cloud = new DuelFirebaseClient();
   private useCustomWs = Boolean((import.meta.env.VITE_DUEL_WS_URL as string | undefined)?.trim());
   private ws: WebSocket | null = null;
-  private connState: "idle" | "connecting" | "connected" | "needs_auth" | "offline" = "connecting";
-  private authReady = false;
-  private authUser: User | null = null;
-  private signingIn = false;
+  private connState: "idle" | "connecting" | "connected" | "offline" = "connecting";
   private busyAction = false;
-  private myPlayerId: string | null = null;
+  private myPlayerId: string | null = getOrCreateTabPlayerId();
   private clockOffsetMs = 0;
 
-  private authUnsub: Unsubscribe | null = null;
-  private openRoomsUnsub: Unsubscribe | null = null;
-  private roomUnsub: Unsubscribe | null = null;
-  private phaseTimer: number | null = null;
+  private pollTimer: number | null = null;
+  private phaseBoundaryTimer: number | null = null;
+  private pollInFlight = false;
   private pageHideHandler: (() => void) | null = null;
 
   private room: DuelRoomState | null = null;
@@ -139,8 +148,20 @@ export class DuelController {
     this.cb = cb;
     this.syncNicknameDefault();
     this.pageHideHandler = () => {
-      if (!this.useCustomWs && this.activeRoomCode && this.room?.status === "lobby") {
-        void this.cloud.leaveRoom(this.activeRoomCode);
+      if (!this.useCustomWs && this.activeRoomCode && this.myPlayerId) {
+        try {
+          const payload = JSON.stringify({
+            action: "leave_room",
+            playerId: this.myPlayerId,
+            code: this.activeRoomCode,
+          });
+          navigator.sendBeacon?.(
+            "/api/duel",
+            new Blob([payload], { type: "application/json" })
+          );
+        } catch {
+          // ignore unload beacon errors
+        }
       }
     };
     window.addEventListener("pagehide", this.pageHideHandler);
@@ -149,13 +170,7 @@ export class DuelController {
   private syncNicknameDefault(): void {
     const acc = getAccountState();
     const meta = getActiveProfileMeta();
-    const authName = this.authUser?.displayName?.trim() || "";
-    const fallback =
-      acc.status === "signed_in" && acc.username
-        ? acc.username
-        : meta.name && meta.name !== "Explorer" && meta.name !== "探検家"
-          ? meta.name
-          : authName || meta.name;
+    const fallback = acc.status === "signed_in" && acc.username ? acc.username : meta.name;
     if (!this.nickname.trim() || this.nickname === "Explorer" || this.nickname === "探検家") {
       this.nickname = (fallback || "Explorer").slice(0, 28);
     }
@@ -194,9 +209,6 @@ export class DuelController {
     this.isActiveScreen = true;
     this.syncNicknameDefault();
     this.ensureConnected();
-    if (!this.useCustomWs && this.connState === "connected" && !this.activeRoomCode) {
-      this.attachCloudOpenRooms();
-    }
     loadUsAtlas().then((ok) => {
       if (ok && this.isActiveScreen && !this.destroyed && this.room?.status === "playing") {
         const k = this.room.currentRound?.kind;
@@ -215,12 +227,12 @@ export class DuelController {
     this.clearDriveKeys();
     this.destroyMap();
     if (!this.activeRoomCode) {
-      this.detachCloudOpenRooms();
+      this.stopHttpPolling();
     }
   }
 
   abortRun(): void {
-    this.clearPhaseTimer();
+    this.clearBoundaryTimer();
     if (this.useCustomWs) {
       if (this.room) {
         this.send({ type: "leave_room" });
@@ -228,9 +240,14 @@ export class DuelController {
       }
     } else {
       const code = this.activeRoomCode;
-      this.detachCloudRoom();
-      if (code) {
-        void this.cloud.leaveRoom(code).catch(() => {});
+      this.clearHttpRoomState();
+      this.stopHttpPolling();
+      if (code && this.myPlayerId) {
+        void this.postDuelApi({
+          action: "leave_room",
+          playerId: this.myPlayerId,
+          code,
+        }).catch(() => {});
       }
     }
     this.renderedPlayKey = null;
@@ -242,7 +259,8 @@ export class DuelController {
   destroy(): void {
     this.destroyed = true;
     this.isActiveScreen = false;
-    this.clearPhaseTimer();
+    this.stopHttpPolling();
+    this.clearBoundaryTimer();
     this.stopRaf();
     this.clearDriveKeys();
     this.destroyMap();
@@ -262,12 +280,6 @@ export class DuelController {
       }
       this.ws = null;
     }
-    this.detachCloudOpenRooms();
-    this.detachCloudRoom();
-    if (this.authUnsub) {
-      this.authUnsub();
-      this.authUnsub = null;
-    }
   }
 
   private destroyMap(): void {
@@ -282,13 +294,6 @@ export class DuelController {
     }
   }
 
-  private clearPhaseTimer(): void {
-    if (this.phaseTimer !== null) {
-      window.clearTimeout(this.phaseTimer);
-      this.phaseTimer = null;
-    }
-  }
-
   private clearDriveKeys(): void {
     if (this.driveKeyListener) {
       window.removeEventListener("keydown", this.driveKeyListener);
@@ -296,175 +301,180 @@ export class DuelController {
     }
   }
 
-  private detachCloudOpenRooms(): void {
-    if (this.openRoomsUnsub) {
-      this.openRoomsUnsub();
-      this.openRoomsUnsub = null;
+  private clearBoundaryTimer(): void {
+    if (this.phaseBoundaryTimer !== null) {
+      window.clearTimeout(this.phaseBoundaryTimer);
+      this.phaseBoundaryTimer = null;
     }
   }
 
-  private attachCloudOpenRooms(): void {
-    if (this.openRoomsUnsub || this.useCustomWs) return;
-    if (!this.authReady || !this.authUser || !this.authUser.emailVerified) return;
-    if (this.activeRoomCode || !this.isActiveScreen) return;
-    this.openRoomsUnsub = this.cloud.subscribeOpenRooms((rooms) => {
-      if (this.destroyed) return;
-      this.openRooms = rooms;
-      if (this.isActiveScreen && !this.room) {
-        this.render();
-      }
-    });
+  private stopHttpPolling(): void {
+    if (this.pollTimer !== null) {
+      window.clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
   }
 
-  private detachCloudRoom(): void {
-    this.clearPhaseTimer();
-    if (this.roomUnsub) {
-      this.roomUnsub();
-      this.roomUnsub = null;
-    }
+  private clearHttpRoomState(): void {
+    this.clearBoundaryTimer();
     this.activeRoomCode = null;
     this.room = null;
     this.renderedPlayKey = null;
     this.recordedMatchKey = null;
     this.feedbackMessage = null;
     this.cooldownUntil = 0;
+    this.scoreboardHost = null;
+    this.timerFillEl = null;
+    this.timerSecEl = null;
+    this.countdownNumEl = null;
+    this.feedbackEl = null;
+    this.playInputEl = null;
   }
 
-  private subscribeCloudRoom(code: string): void {
-    const clean = normalizeDuelRoomCode(code);
-    if (!clean) return;
-    this.detachCloudOpenRooms();
-    this.detachCloudRoom();
-    this.activeRoomCode = clean;
+  private scheduleNextHttpPoll(): void {
+    this.stopHttpPolling();
+    if (this.destroyed || this.useCustomWs) return;
+    if (!this.isActiveScreen && !this.activeRoomCode) return;
 
-    this.roomUnsub = this.cloud.subscribeRoom(clean, {
-      onRoom: (next) => {
-        if (this.destroyed || this.activeRoomCode !== clean) return;
-        this.applyRoomSnapshot(next);
-        this.scheduleCloudPhaseTransitions(next);
-      },
-      onMissing: () => {
-        if (this.destroyed || this.activeRoomCode !== clean) return;
-        this.detachCloudRoom();
-        if (this.isActiveScreen) {
-          this.attachCloudOpenRooms();
-          this.render();
-        }
-      },
-      onRematch: (nextCode) => {
-        if (this.destroyed || this.activeRoomCode !== clean || this.room?.status !== "finished") {
-          return;
-        }
-        window.setTimeout(() => {
-          if (!this.destroyed && this.activeRoomCode === clean) {
-            void this.joinCloudRoom(nextCode);
-          }
-        }, 0);
-      },
-    });
+    let delay = 2200;
+    if (this.activeRoomCode && this.room) {
+      if (this.room.status === "lobby") delay = 850;
+      else if (this.room.status === "finished") delay = 1400;
+      else delay = 420;
+    } else if (this.activeRoomCode) {
+      delay = 700;
+    }
+
+    this.pollTimer = window.setTimeout(() => {
+      void this.pollHttpState();
+    }, delay);
   }
 
-  private scheduleCloudPhaseTransitions(room: DuelRoomState): void {
-    this.clearPhaseTimer();
+  private scheduleBoundaryPoll(room: DuelRoomState): void {
+    this.clearBoundaryTimer();
     if (this.useCustomWs) return;
-    const isHost = room.hostId === this.myPlayerId;
-    const graceMs = isHost ? 20 : 1200;
 
+    let delay: number | null = null;
     if (room.status === "countdown") {
-      const delay = Math.max(0, room.countdownEndsAt - this.getServerNow()) + graceMs;
-      this.phaseTimer = window.setTimeout(() => {
-        if (this.destroyed || this.activeRoomCode !== room.code || this.room?.status !== "countdown") {
-          return;
+      delay = Math.max(20, room.countdownEndsAt - this.getServerNow()) + 60;
+    } else if (room.status === "playing") {
+      delay = Math.max(20, room.roundDeadlineAt - this.getServerNow()) + 60;
+    } else if (room.status === "round_end") {
+      delay = DUEL_ROUND_PAUSE_MS + 60;
+    }
+
+    if (delay !== null) {
+      this.phaseBoundaryTimer = window.setTimeout(() => {
+        if (!this.destroyed && this.activeRoomCode === room.code) {
+          void this.pollHttpState();
         }
-        void this.cloud.advanceFromCountdown(room.code).catch(() => {});
       }, delay);
+    }
+  }
+
+  private async pollHttpState(): Promise<void> {
+    if (this.destroyed || this.useCustomWs) return;
+    if (!this.isActiveScreen && !this.activeRoomCode) return;
+    if (this.pollInFlight) {
+      this.scheduleNextHttpPoll();
       return;
     }
 
-    if (room.status === "playing") {
-      const idx = room.roundIdx;
-      const delay = Math.max(0, room.roundDeadlineAt - this.getServerNow()) + graceMs;
-      this.phaseTimer = window.setTimeout(() => {
-        if (
-          this.destroyed ||
-          this.activeRoomCode !== room.code ||
-          this.room?.status !== "playing" ||
-          this.room.roundIdx !== idx
-        ) {
-          return;
-        }
-        void this.cloud.finishRoundTimeout(room.code, idx).catch(() => {});
-      }, delay);
-      return;
-    }
-
-    if (room.status === "round_end") {
-      const idx = room.roundIdx;
-      const delay = DUEL_ROUND_PAUSE_MS + graceMs;
-      this.phaseTimer = window.setTimeout(() => {
-        if (
-          this.destroyed ||
-          this.activeRoomCode !== room.code ||
-          this.room?.status !== "round_end" ||
-          this.room.roundIdx !== idx
-        ) {
-          return;
-        }
-        void this.cloud.advanceFromRoundEnd(room.code, idx).catch(() => {});
-      }, delay);
-    }
-  }
-
-  private formatActionError(err: unknown): string {
-    if (err instanceof DuelActionError) {
-      return err.message;
-    }
-    if (err instanceof Error) {
-      if (err.message.includes("Quota exceeded")) {
-        return "Cloud matchmaking daily quota reached. Please try again later.";
-      }
-      return err.message;
-    }
-    return "Action failed. Please try again.";
-  }
-
-  private async joinCloudRoom(code: string): Promise<void> {
-    if (this.busyAction) return;
-    this.busyAction = true;
-    this.errorMessage = null;
+    this.pollInFlight = true;
     try {
-      const joined = await this.cloud.joinRoom(code, {
-        name: this.nickname.trim() || "Explorer",
-        avatar: this.getAvatar(),
-      });
-      if (!this.destroyed) {
-        this.subscribeCloudRoom(joined);
+      const pid = this.myPlayerId || getOrCreateTabPlayerId();
+      this.myPlayerId = pid;
+
+      if (this.activeRoomCode) {
+        const qs = new URLSearchParams({
+          action: "state",
+          code: this.activeRoomCode,
+          playerId: pid,
+        });
+        const resp = await fetch(`/api/duel?${qs.toString()}`, {
+          cache: "no-store",
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          serverNow?: number;
+          room?: DuelRoomState;
+          code?: string;
+        };
+
+        if (this.destroyed) return;
+
+        if (resp.status === 404 || data.code === "ROOM_NOT_FOUND") {
+          this.clearHttpRoomState();
+          this.connState = "connected";
+          if (this.isActiveScreen) this.render();
+        } else if (resp.ok && data.room) {
+          this.connState = "connected";
+          this.errorMessage = null;
+          this.applyRoomSnapshot(data.room);
+          this.scheduleBoundaryPoll(data.room);
+        }
+      } else {
+        const resp = await fetch("/api/duel?action=rooms", {
+          cache: "no-store",
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          serverNow?: number;
+          rooms?: OpenRoomSummary[];
+        };
+
+        if (this.destroyed) return;
+
+        if (resp.ok && data.ok) {
+          const prevState = this.connState;
+          this.connState = "connected";
+          if (typeof data.serverNow === "number") {
+            this.clockOffsetMs = data.serverNow - Date.now();
+          }
+          const nextRooms = Array.isArray(data.rooms) ? data.rooms : [];
+          const roomsChanged = JSON.stringify(nextRooms) !== JSON.stringify(this.openRooms);
+          this.openRooms = nextRooms;
+
+          if (this.pendingJoinCode) {
+            const pending = this.pendingJoinCode;
+            this.pendingJoinCode = null;
+            void this.handleHttpAction({
+              type: "join_room",
+              code: pending,
+              name: this.nickname.trim() || "Explorer",
+              avatar: this.getAvatar(),
+            });
+          } else if (this.isActiveScreen && !this.room && (prevState !== "connected" || roomsChanged)) {
+            this.render();
+          }
+        } else {
+          this.connState = "offline";
+          if (this.isActiveScreen) this.render();
+        }
       }
-    } catch (err) {
-      if (!this.destroyed) {
-        this.errorMessage = this.formatActionError(err);
+    } catch {
+      if (!this.destroyed && !this.activeRoomCode) {
+        this.connState = "offline";
+        if (this.isActiveScreen) this.render();
       }
     } finally {
-      this.busyAction = false;
-      if (!this.destroyed && this.isActiveScreen) this.render();
+      this.pollInFlight = false;
+      this.scheduleNextHttpPoll();
     }
   }
 
-  private async triggerGoogleSignIn(): Promise<void> {
-    if (this.signingIn) return;
-    this.signingIn = true;
-    this.errorMessage = null;
-    if (this.isActiveScreen) this.render();
-    try {
-      await this.cloud.signIn();
-    } catch (err) {
-      if (!this.destroyed) {
-        this.errorMessage = err instanceof Error ? err.message : "Sign-in cancelled or failed.";
-      }
-    } finally {
-      this.signingIn = false;
-      if (!this.destroyed && this.isActiveScreen) this.render();
-    }
+  private async postDuelApi(payload: Record<string, unknown>): Promise<{
+    status: number;
+    data: Record<string, unknown>;
+  }> {
+    const resp = await fetch("/api/duel", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      cache: "no-store",
+      body: JSON.stringify(payload),
+    });
+    const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+    return { status: resp.status, data };
   }
 
   private getWsUrl(): string {
@@ -476,36 +486,14 @@ export class DuelController {
     if (this.destroyed) return;
 
     if (!this.useCustomWs) {
-      if (this.authUnsub) return;
-      this.connState = "connecting";
-      this.authUnsub = this.cloud.subscribeAuth((snap) => {
-        if (this.destroyed) return;
-        this.authReady = snap.authReady;
-        this.authUser = snap.user;
-
-        if (snap.user && snap.user.emailVerified) {
-          this.myPlayerId = snap.user.uid;
-          this.connState = "connected";
-          this.errorMessage = null;
-          this.syncNicknameDefault();
-          if (this.isActiveScreen && !this.activeRoomCode) {
-            this.attachCloudOpenRooms();
-          }
-          if (this.pendingJoinCode && !this.activeRoomCode) {
-            const pending = this.pendingJoinCode;
-            this.pendingJoinCode = null;
-            void this.joinCloudRoom(pending);
-            return;
-          }
-        } else {
-          this.myPlayerId = null;
-          this.connState = "needs_auth";
-          this.openRooms = [];
-          this.detachCloudOpenRooms();
-          this.detachCloudRoom();
-        }
+      if (!this.myPlayerId) this.myPlayerId = getOrCreateTabPlayerId();
+      if (this.connState === "offline") {
+        this.connState = "connecting";
         if (this.isActiveScreen) this.render();
-      });
+      }
+      if (!this.pollInFlight) {
+        void this.pollHttpState();
+      }
       return;
     }
 
@@ -583,7 +571,7 @@ export class DuelController {
 
   private send(payload: Record<string, unknown>): boolean {
     if (!this.useCustomWs) {
-      void this.handleCloudAction(payload);
+      void this.handleHttpAction(payload);
       return true;
     }
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
@@ -591,171 +579,134 @@ export class DuelController {
     return true;
   }
 
-  private async handleCloudAction(msg: Record<string, unknown>): Promise<void> {
+  private async handleHttpAction(msg: Record<string, unknown>): Promise<void> {
     const type = typeof msg.type === "string" ? msg.type : "";
     const lang = this.cb.getLang();
-
-    if (type === "typing") {
-      // Avoid per-keystroke Firestore writes to preserve quota cleanly
-      return;
-    }
+    const playerId = this.myPlayerId || getOrCreateTabPlayerId();
+    this.myPlayerId = playerId;
 
     if (type === "leave_room") {
       const code = this.activeRoomCode;
-      this.detachCloudRoom();
-      this.attachCloudOpenRooms();
+      this.clearHttpRoomState();
       if (this.isActiveScreen) this.render();
       if (code) {
-        void this.cloud.leaveRoom(code).catch(() => {});
+        void this.postDuelApi({ action: "leave_room", playerId, code }).catch(() => {});
       }
+      void this.pollHttpState();
+      return;
+    }
+
+    if (type === "typing") {
+      if (!this.activeRoomCode || this.room?.status !== "playing") return;
+      void this.postDuelApi({
+        action: "typing",
+        playerId,
+        code: this.activeRoomCode,
+      }).catch(() => {});
       return;
     }
 
     if (type === "guess") {
       if (!this.activeRoomCode || this.room?.status !== "playing") return;
-      const answer = typeof msg.answer === "string" ? msg.answer : "";
       try {
-        const res = await this.cloud.submitGuess(this.activeRoomCode, answer, lang);
-        if (!res.ok && !this.destroyed && this.room?.status === "playing") {
-          this.cooldownUntil = Date.now() + DUEL_WRONG_COOLDOWN_MS;
-          this.feedbackMessage = t("duelWrongCooldown", lang);
-          this.refreshFeedbackUI();
-          if (this.playInputEl) {
-            this.playInputEl.classList.add("duel-shake");
-            window.setTimeout(() => this.playInputEl?.classList.remove("duel-shake"), 320);
+        const { status, data } = await this.postDuelApi({
+          action: "guess",
+          playerId,
+          code: this.activeRoomCode,
+          answer: msg.answer,
+          lang,
+        });
+        if (this.destroyed) return;
+        if (status === 200) {
+          if (data.matched === false && !data.roundEnded) {
+            const cd = typeof data.cooldownMs === "number" ? data.cooldownMs : DUEL_WRONG_COOLDOWN_MS;
+            this.cooldownUntil = Date.now() + cd;
+            this.feedbackMessage = t("duelWrongCooldown", lang);
+            this.refreshFeedbackUI();
+            if (this.playInputEl) {
+              this.playInputEl.classList.add("duel-shake");
+              window.setTimeout(() => this.playInputEl?.classList.remove("duel-shake"), 320);
+            }
+          }
+          if (data.room && typeof data.room === "object") {
+            const next = data.room as DuelRoomState;
+            this.applyRoomSnapshot(next);
+            this.scheduleBoundaryPoll(next);
           }
         }
-      } catch (err) {
-        if (!this.destroyed) {
-          this.errorMessage = this.formatActionError(err);
-          if (this.isActiveScreen) this.render();
-        }
+      } catch {
+        // poll will reconcile state cleanly
       }
       return;
     }
 
     if (this.busyAction) return;
 
-    if (type === "create_room") {
-      this.busyAction = true;
-      this.errorMessage = null;
-      if (this.isActiveScreen) this.render();
-      try {
-        const code = await this.cloud.createRoom({
-          isPublic: Boolean(msg.isPublic),
-          mode: this.draftMode,
-          inputMode: this.draftInputMode,
-          region: parseDuelRegion(msg.region),
-          totalRounds: parseDuelRounds(msg.totalRounds),
-          name: typeof msg.name === "string" ? msg.name : this.nickname,
-          avatar: typeof msg.avatar === "string" ? msg.avatar : this.getAvatar(),
-        });
-        if (!this.destroyed) this.subscribeCloudRoom(code);
-      } catch (err) {
-        if (!this.destroyed) this.errorMessage = this.formatActionError(err);
-      } finally {
-        this.busyAction = false;
-        if (!this.destroyed && this.isActiveScreen) this.render();
-      }
-      return;
-    }
+    const payload: Record<string, unknown> = {
+      action: type,
+      playerId,
+      name: typeof msg.name === "string" ? msg.name : this.nickname.trim() || "Explorer",
+      avatar: typeof msg.avatar === "string" ? msg.avatar : this.getAvatar(),
+    };
 
-    if (type === "quick_match") {
-      this.busyAction = true;
-      this.errorMessage = null;
-      if (this.isActiveScreen) this.render();
-      try {
-        const code = await this.cloud.quickMatch({
-          mode: this.draftMode,
-          inputMode: this.draftInputMode,
-          region: parseDuelRegion(msg.region),
-          totalRounds: parseDuelRounds(msg.totalRounds),
-          name: typeof msg.name === "string" ? msg.name : this.nickname,
-          avatar: typeof msg.avatar === "string" ? msg.avatar : this.getAvatar(),
-        });
-        if (!this.destroyed) this.subscribeCloudRoom(code);
-      } catch (err) {
-        if (!this.destroyed) this.errorMessage = this.formatActionError(err);
-      } finally {
-        this.busyAction = false;
-        if (!this.destroyed && this.isActiveScreen) this.render();
-      }
-      return;
-    }
-
-    if (type === "join_room") {
+    if (type === "create_room" || type === "quick_match") {
+      payload.isPublic = type === "quick_match" ? true : Boolean(msg.isPublic);
+      payload.mode = this.draftMode;
+      payload.inputMode = this.draftInputMode;
+      payload.region = parseDuelRegion(msg.region);
+      payload.totalRounds = parseDuelRounds(msg.totalRounds);
+    } else if (type === "join_room") {
       const code = normalizeDuelRoomCode(msg.code);
-      if (!code || code.length !== 6) {
+      if (code.length !== 6) {
         this.errorMessage = "Enter a valid 6-character room code.";
         if (this.isActiveScreen) this.render();
         return;
       }
-      await this.joinCloudRoom(code);
+      payload.code = code;
+    } else if (type === "update_settings") {
+      if (!this.activeRoomCode) return;
+      payload.code = this.activeRoomCode;
+      if (msg.mode !== undefined) payload.mode = msg.mode;
+      if (msg.inputMode !== undefined) payload.inputMode = msg.inputMode;
+      if (msg.region !== undefined) payload.region = msg.region;
+      if (msg.totalRounds !== undefined) payload.totalRounds = msg.totalRounds;
+    } else if (type === "toggle_ready" || type === "start_game" || type === "rematch") {
+      if (!this.activeRoomCode) return;
+      payload.code = this.activeRoomCode;
+      if (msg.ready !== undefined) payload.ready = msg.ready;
+    } else {
       return;
     }
 
-    if (type === "update_settings" && this.activeRoomCode) {
-      try {
-        await this.cloud.updateSettings(this.activeRoomCode, {
-          mode: msg.mode as DuelMode | undefined,
-          inputMode: msg.inputMode as DuelInputMode | undefined,
-          region: msg.region as ("ALL" | RegionId) | undefined,
-          totalRounds: typeof msg.totalRounds === "number" ? msg.totalRounds : undefined,
-        });
-      } catch (err) {
-        if (!this.destroyed) {
-          this.errorMessage = this.formatActionError(err);
-          if (this.isActiveScreen) this.render();
-        }
-      }
-      return;
-    }
-
-    if (type === "toggle_ready" && this.activeRoomCode) {
-      this.busyAction = true;
-      try {
-        await this.cloud.toggleReady(this.activeRoomCode);
-      } catch (err) {
-        if (!this.destroyed) this.errorMessage = this.formatActionError(err);
-      } finally {
-        this.busyAction = false;
-        if (!this.destroyed && this.isActiveScreen) this.render();
-      }
-      return;
-    }
-
-    if (type === "start_game" && this.activeRoomCode) {
+    const lockUi = type !== "update_settings";
+    if (lockUi) {
       this.busyAction = true;
       this.errorMessage = null;
-      try {
-        await this.cloud.startGame(this.activeRoomCode);
-      } catch (err) {
-        if (!this.destroyed) this.errorMessage = this.formatActionError(err);
-      } finally {
-        this.busyAction = false;
-        if (!this.destroyed && this.isActiveScreen) this.render();
-      }
-      return;
+      if (this.isActiveScreen && !this.room) this.render();
     }
 
-    if (type === "rematch" && this.room) {
-      this.busyAction = true;
-      this.errorMessage = null;
-      const oldRoom = this.room;
-      try {
-        const nextCode = await this.cloud.createOrJoinRematch(oldRoom, {
-          name: this.nickname.trim() || "Explorer",
-          avatar: this.getAvatar(),
-        });
-        if (!this.destroyed) {
-          this.subscribeCloudRoom(nextCode);
-        }
-      } catch (err) {
-        if (!this.destroyed) this.errorMessage = this.formatActionError(err);
-      } finally {
-        this.busyAction = false;
-        if (!this.destroyed && this.isActiveScreen) this.render();
+    try {
+      const { status, data } = await this.postDuelApi(payload);
+      if (this.destroyed) return;
+      if (status >= 400 || data.ok === false) {
+        this.errorMessage =
+          typeof data.message === "string" ? data.message : "Action failed. Please try again.";
+      } else if (data.room && typeof data.room === "object") {
+        this.errorMessage = null;
+        this.connState = "connected";
+        const next = data.room as DuelRoomState;
+        this.activeRoomCode = next.code;
+        this.applyRoomSnapshot(next);
+        this.scheduleBoundaryPoll(next);
+        this.scheduleNextHttpPoll();
       }
+    } catch {
+      if (!this.destroyed) {
+        this.errorMessage = t("duelOffline", lang);
+      }
+    } finally {
+      if (lockUi) this.busyAction = false;
+      if (!this.destroyed && this.isActiveScreen) this.render();
     }
   }
 
@@ -879,9 +830,6 @@ export class DuelController {
   }
 
   private getServerNow(): number {
-    if (!this.useCustomWs) {
-      return this.cloud.getServerNow();
-    }
     return Date.now() + this.clockOffsetMs;
   }
 
@@ -940,47 +888,20 @@ export class DuelController {
     dot.className =
       this.connState === "connected"
         ? "w-2.5 h-2.5 rounded-full bg-[#2f8545] inline-block"
-        : this.connState === "connecting" || this.connState === "needs_auth"
+        : this.connState === "connecting"
           ? "w-2.5 h-2.5 rounded-full bg-[#b57b14] inline-block animate-pulse"
           : "w-2.5 h-2.5 rounded-full bg-[#a63426] inline-block";
     const connTxt = document.createElement("span");
     connTxt.textContent =
       this.connState === "connected"
         ? t("duelConnected", lang)
-        : this.connState === "needs_auth"
-          ? t("duelSignInStatus", lang)
-          : this.connState === "connecting"
-            ? t("duelConnecting", lang)
-            : t("duelOffline", lang);
+        : this.connState === "connecting"
+          ? t("duelConnecting", lang)
+          : t("duelOffline", lang);
     connLeft.append(dot, connTxt);
     connBar.appendChild(connLeft);
 
-    if (!this.useCustomWs && this.connState === "needs_auth") {
-      const signInBtn = document.createElement("button");
-      signInBtn.type = "button";
-      signInBtn.className = "btn-primary btn-sm";
-      signInBtn.disabled = this.signingIn;
-      signInBtn.textContent = this.signingIn ? t("duelSigningIn", lang) : t("duelSignInBtn", lang);
-      signInBtn.addEventListener("click", () => {
-        void this.triggerGoogleSignIn();
-      });
-      connBar.appendChild(signInBtn);
-    } else if (!this.useCustomWs && this.connState === "connected" && this.authUser) {
-      const rightAuth = document.createElement("div");
-      rightAuth.className = "flex items-center gap-2";
-      const acctLbl = document.createElement("span");
-      acctLbl.className = "text-xs text-[var(--muted)] font-medium";
-      acctLbl.textContent = this.authUser.displayName || this.authUser.email || "";
-      const outBtn = document.createElement("button");
-      outBtn.type = "button";
-      outBtn.className = "btn-secondary btn-sm";
-      outBtn.textContent = t("duelSignOutBtn", lang);
-      outBtn.addEventListener("click", () => {
-        void this.cloud.signOutUser();
-      });
-      rightAuth.append(acctLbl, outBtn);
-      connBar.appendChild(rightAuth);
-    } else if (this.connState === "offline") {
+    if (this.connState === "offline") {
       const retryBtn = document.createElement("button");
       retryBtn.type = "button";
       retryBtn.className = "btn-secondary btn-sm";
@@ -989,14 +910,6 @@ export class DuelController {
       connBar.appendChild(retryBtn);
     }
     this.root.appendChild(connBar);
-
-    if (this.pendingJoinCode && this.connState === "needs_auth") {
-      const invBox = document.createElement("div");
-      invBox.className =
-        "mb-4 rounded-xl px-4 py-2.5 text-xs font-semibold text-[#5e3b07] bg-[rgba(181,123,20,0.14)] border border-[rgba(181,123,20,0.35)]";
-      invBox.textContent = t("duelPendingInviteNote", lang, { code: this.pendingJoinCode });
-      this.root.appendChild(invBox);
-    }
 
     if (this.errorMessage) {
       const errBox = document.createElement("div");
@@ -1351,8 +1264,10 @@ export class DuelController {
     leaveBtn.textContent = t("duelLeaveBtn", lang);
     leaveBtn.addEventListener("click", () => {
       this.send({ type: "leave_room" });
-      this.room = null;
-      this.render();
+      if (this.useCustomWs) {
+        this.room = null;
+        this.render();
+      }
     });
 
     topHead.append(codeWrap, leaveBtn);
@@ -1968,8 +1883,10 @@ export class DuelController {
     leaveBtn.textContent = t("duelLeaveBtn", lang);
     leaveBtn.addEventListener("click", () => {
       this.send({ type: "leave_room" });
-      this.room = null;
-      this.render();
+      if (this.useCustomWs) {
+        this.room = null;
+        this.render();
+      }
     });
     foot.appendChild(leaveBtn);
     this.root.appendChild(foot);
@@ -2094,8 +2011,10 @@ export class DuelController {
     leaveBtn.textContent = t("duelLeaveBtn", lang);
     leaveBtn.addEventListener("click", () => {
       this.send({ type: "leave_room" });
-      this.room = null;
-      this.render();
+      if (this.useCustomWs) {
+        this.room = null;
+        this.render();
+      }
     });
     acts.append(rematchBtn, leaveBtn);
     this.root.appendChild(acts);
