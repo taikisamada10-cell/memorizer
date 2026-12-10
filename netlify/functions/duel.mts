@@ -7,11 +7,20 @@ import {
 } from "../../src/server/duelHttpEngine.ts";
 
 function createBlobsAdapter(): DuelStoreAdapter {
-  const store = getStore({ name: "georize-duel", consistency: "strong" });
+  const store = getStore({ name: "georize-duel" });
 
   return {
     async getWithEtag<T>(key: string): Promise<StoredEntry<T> | null> {
-      const res = await store.getWithMetadata(key, { type: "json", consistency: "strong" });
+      let res;
+      try {
+        res = await store.getWithMetadata(key, { type: "json", consistency: "strong" });
+      } catch (err) {
+        if (err instanceof Error && err.name === "BlobsConsistencyError") {
+          res = await store.getWithMetadata(key, { type: "json" });
+        } else {
+          throw err;
+        }
+      }
       if (!res) return null;
       return {
         data: res.data as T,
@@ -66,8 +75,10 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     });
   } catch (err) {
     console.error("Netlify Duel Function error:", err);
+    const errName = err instanceof Error ? err.name : "UnknownError";
+    const errMsg = err instanceof Error ? err.message : "Duel matchmaking service error.";
     return Response.json(
-      { ok: false, message: "Duel matchmaking service error." },
+      { ok: false, code: errName, message: errMsg },
       { status: 500, headers: { "cache-control": "no-store" } }
     );
   }

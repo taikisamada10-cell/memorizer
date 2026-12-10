@@ -717,7 +717,7 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, rooms: rooms.size, players: sessions.size });
   });
 
-  app.all("/api/duel", async (req, res) => {
+  app.all(["/api/duel", "/.netlify/functions/duel"], async (req, res) => {
     try {
       const fullUrl = new URL(req.originalUrl || "/api/duel", "http://localhost");
       const out = await handleDuelHttpRequest(req.method, fullUrl, req.body, httpDuelStore);

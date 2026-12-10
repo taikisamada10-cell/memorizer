@@ -98,6 +98,8 @@ export class DuelController {
   private cb: DuelCallbacks;
 
   private useCustomWs = Boolean((import.meta.env.VITE_DUEL_WS_URL as string | undefined)?.trim());
+  private duelApiBase = "/api/duel";
+  private connErrorDetail: string | null = null;
   private ws: WebSocket | null = null;
   private connState: "idle" | "connecting" | "connected" | "offline" = "connecting";
   private busyAction = false;
@@ -156,7 +158,7 @@ export class DuelController {
             code: this.activeRoomCode,
           });
           navigator.sendBeacon?.(
-            "/api/duel",
+            this.duelApiBase,
             new Blob([payload], { type: "application/json" })
           );
         } catch {
@@ -391,7 +393,7 @@ export class DuelController {
           code: this.activeRoomCode,
           playerId: pid,
         });
-        const resp = await fetch(`/api/duel?${qs.toString()}`, {
+        const resp = await fetch(`${this.duelApiBase}?${qs.toString()}`, {
           cache: "no-store",
         });
         const data = (await resp.json().catch(() => ({}))) as {
@@ -406,32 +408,70 @@ export class DuelController {
         if (resp.status === 404 || data.code === "ROOM_NOT_FOUND") {
           this.clearHttpRoomState();
           this.connState = "connected";
+          this.connErrorDetail = null;
           if (this.isActiveScreen) this.render();
         } else if (resp.ok && data.room) {
           this.connState = "connected";
+          this.connErrorDetail = null;
           this.errorMessage = null;
           this.applyRoomSnapshot(data.room);
           this.scheduleBoundaryPoll(data.room);
         }
       } else {
-        const resp = await fetch("/api/duel?action=rooms", {
-          cache: "no-store",
-        });
-        const data = (await resp.json().catch(() => ({}))) as {
+        const candidates =
+          this.duelApiBase === "/.netlify/functions/duel"
+            ? ["/.netlify/functions/duel", "/api/duel"]
+            : ["/api/duel", "/.netlify/functions/duel"];
+
+        let resolvedResp: Response | null = null;
+        let resolvedData: {
           ok?: boolean;
           serverNow?: number;
           rooms?: OpenRoomSummary[];
-        };
+          message?: string;
+        } = {};
+        let resolvedHtmlOr404 = false;
+
+        for (const base of candidates) {
+          try {
+            const resp = await fetch(`${base}?action=rooms`, { cache: "no-store" });
+            const ctype = (resp.headers.get("content-type") || "").toLowerCase();
+            if (!ctype.includes("application/json")) {
+              resolvedHtmlOr404 = true;
+              continue;
+            }
+            const data = (await resp.json().catch(() => null)) as {
+              ok?: boolean;
+              serverNow?: number;
+              rooms?: OpenRoomSummary[];
+              message?: string;
+            } | null;
+            if (!data || typeof data !== "object") {
+              resolvedHtmlOr404 = true;
+              continue;
+            }
+            resolvedResp = resp;
+            resolvedData = data;
+            if (resp.ok && data.ok) {
+              this.duelApiBase = base;
+              resolvedHtmlOr404 = false;
+              break;
+            }
+          } catch {
+            // try next candidate
+          }
+        }
 
         if (this.destroyed) return;
 
-        if (resp.ok && data.ok) {
+        if (resolvedResp && resolvedResp.ok && resolvedData.ok) {
           const prevState = this.connState;
           this.connState = "connected";
-          if (typeof data.serverNow === "number") {
-            this.clockOffsetMs = data.serverNow - Date.now();
+          this.connErrorDetail = null;
+          if (typeof resolvedData.serverNow === "number") {
+            this.clockOffsetMs = resolvedData.serverNow - Date.now();
           }
-          const nextRooms = Array.isArray(data.rooms) ? data.rooms : [];
+          const nextRooms = Array.isArray(resolvedData.rooms) ? resolvedData.rooms : [];
           const roomsChanged = JSON.stringify(nextRooms) !== JSON.stringify(this.openRooms);
           this.openRooms = nextRooms;
 
@@ -449,6 +489,14 @@ export class DuelController {
           }
         } else {
           this.connState = "offline";
+          if (typeof resolvedData.message === "string" && resolvedData.message) {
+            this.connErrorDetail = resolvedData.message;
+          } else if (resolvedHtmlOr404) {
+            this.connErrorDetail =
+              "Matchmaking endpoint (/api/duel) is not active on this deployment. Deploy the full project (including netlify/functions/duel.mts and netlify.toml) via Git or Netlify CLI rather than uploading dist/ alone.";
+          } else {
+            this.connErrorDetail = null;
+          }
           if (this.isActiveScreen) this.render();
         }
       }
@@ -467,7 +515,7 @@ export class DuelController {
     status: number;
     data: Record<string, unknown>;
   }> {
-    const resp = await fetch("/api/duel", {
+    const resp = await fetch(this.duelApiBase, {
       method: "POST",
       headers: { "content-type": "application/json" },
       cache: "no-store",
@@ -883,14 +931,16 @@ export class DuelController {
     const connBar = document.createElement("div");
     connBar.className = "glass-panel mb-4 flex flex-wrap items-center justify-between gap-2 py-2.5 px-4";
     const connLeft = document.createElement("div");
-    connLeft.className = "flex items-center gap-2 text-xs font-semibold";
+    connLeft.className = "flex flex-col gap-1 min-w-0";
+    const connTopRow = document.createElement("div");
+    connTopRow.className = "flex items-center gap-2 text-xs font-semibold";
     const dot = document.createElement("span");
     dot.className =
       this.connState === "connected"
-        ? "w-2.5 h-2.5 rounded-full bg-[#2f8545] inline-block"
+        ? "w-2.5 h-2.5 rounded-full bg-[#2f8545] inline-block shrink-0"
         : this.connState === "connecting"
-          ? "w-2.5 h-2.5 rounded-full bg-[#b57b14] inline-block animate-pulse"
-          : "w-2.5 h-2.5 rounded-full bg-[#a63426] inline-block";
+          ? "w-2.5 h-2.5 rounded-full bg-[#b57b14] inline-block animate-pulse shrink-0"
+          : "w-2.5 h-2.5 rounded-full bg-[#a63426] inline-block shrink-0";
     const connTxt = document.createElement("span");
     connTxt.textContent =
       this.connState === "connected"
@@ -898,13 +948,20 @@ export class DuelController {
         : this.connState === "connecting"
           ? t("duelConnecting", lang)
           : t("duelOffline", lang);
-    connLeft.append(dot, connTxt);
+    connTopRow.append(dot, connTxt);
+    connLeft.appendChild(connTopRow);
+    if (this.connState === "offline" && this.connErrorDetail) {
+      const detail = document.createElement("div");
+      detail.className = "text-[11px] text-[var(--muted)] font-normal";
+      detail.textContent = this.connErrorDetail;
+      connLeft.appendChild(detail);
+    }
     connBar.appendChild(connLeft);
 
     if (this.connState === "offline") {
       const retryBtn = document.createElement("button");
       retryBtn.type = "button";
-      retryBtn.className = "btn-secondary btn-sm";
+      retryBtn.className = "btn-secondary btn-sm shrink-0";
       retryBtn.textContent = t("duelRetryConn", lang);
       retryBtn.addEventListener("click", () => this.ensureConnected());
       connBar.appendChild(retryBtn);

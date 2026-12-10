@@ -2,15 +2,20 @@
   command = "npm run build"
   publish = "dist"
 
+[functions]
+  node_bundler = "esbuild"
+
 [[redirects]]
   from = "/api/duel"
   to = "/.netlify/functions/duel"
   status = 200
+  force = true
 
 [[redirects]]
   from = "/api/duel/*"
   to = "/.netlify/functions/duel/:splat"
   status = 200
+  force = true
 
 [[redirects]]
   from = "/*"

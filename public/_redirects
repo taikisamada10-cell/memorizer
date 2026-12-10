@@ -1,1 +1,3 @@
+/api/duel /.netlify/functions/duel 200!
+/api/duel/* /.netlify/functions/duel/:splat 200!
 /* /index.html 200
