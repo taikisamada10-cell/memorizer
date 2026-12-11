@@ -306,10 +306,11 @@ export class CurrenciesController {
       this.quizHeaderRenderer(this.root);
     } else {
       const tabs = document.createElement("div");
-      tabs.className = "flex gap-2 mb-4";
+      tabs.className = "seg-bar seg-pill mb-4";
       const bCourse = document.createElement("button");
       bCourse.type = "button";
-      bCourse.className = this.tab === "course" ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      bCourse.className = `seg-btn${this.tab === "course" ? " is-active" : ""}`;
+      bCourse.setAttribute("aria-pressed", String(this.tab === "course"));
       bCourse.textContent = t("capTabCourse", lang);
       bCourse.addEventListener("click", () => {
         this.tab = "course";
@@ -317,7 +318,8 @@ export class CurrenciesController {
       });
       const bQuick = document.createElement("button");
       bQuick.type = "button";
-      bQuick.className = this.tab === "quick" ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      bQuick.className = `seg-btn${this.tab === "quick" ? " is-active" : ""}`;
+      bQuick.setAttribute("aria-pressed", String(this.tab === "quick"));
       bQuick.textContent = t("capTabQuick", lang);
       bQuick.addEventListener("click", () => {
         this.tab = "quick";
@@ -336,12 +338,14 @@ export class CurrenciesController {
     const prog = getCurrencyLearn();
 
     const chips = document.createElement("div");
-    chips.className = "chip-row mb-4";
+    chips.className = "seg-bar mb-4";
     for (const reg of ALL_REGIONS) {
       const b = document.createElement("button");
       b.type = "button";
       const done = Boolean(prog.regions[reg]?.passed);
-      b.className = reg === this.region ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      const isAct = reg === this.region;
+      b.className = `seg-btn is-sm${isAct ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(isAct));
       b.textContent = `${done ? "✓ " : ""}${regionDisplayName(reg, lang)}`;
       b.addEventListener("click", () => {
         this.region = reg;
@@ -352,20 +356,24 @@ export class CurrenciesController {
     this.root.appendChild(chips);
 
     const groupRow = document.createElement("div");
-    groupRow.className = "flex flex-wrap items-center gap-1.5 mb-3";
+    groupRow.className = "flex flex-wrap items-center gap-2 mb-3";
     const groupLbl = document.createElement("span");
-    groupLbl.className = "text-xs font-semibold text-[var(--muted)] mr-1";
+    groupLbl.className = "text-xs font-semibold text-[var(--muted)]";
     groupLbl.textContent = t("learnGroupBy", lang);
     groupRow.appendChild(groupLbl);
+    const groupBar = document.createElement("div");
+    groupBar.className = "seg-bar seg-pill";
     (
       [
         ["subregion", t("learnGroupSubregions", lang)],
         ["gdp", t("learnGroupGdp", lang)],
       ] as ["subregion" | "gdp", string][]
     ).forEach(([val, txt]) => {
+      const isAct = this.courseGroupBy === val;
       const b = document.createElement("button");
       b.type = "button";
-      b.className = this.courseGroupBy === val ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.className = `seg-btn is-sm${isAct ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(isAct));
       b.textContent = txt;
       b.addEventListener("click", () => {
         if (this.courseGroupBy !== val) {
@@ -373,8 +381,9 @@ export class CurrenciesController {
           this.render();
         }
       });
-      groupRow.appendChild(b);
+      groupBar.appendChild(b);
     });
+    groupRow.appendChild(groupBar);
     this.root.appendChild(groupRow);
 
     const subLessons = getLessonsForRegion(this.region, mode);
@@ -477,16 +486,20 @@ export class CurrenciesController {
 
     const clrBtn = document.createElement("button");
     clrBtn.type = "button";
-    clrBtn.className = "btn-secondary btn-sm";
+    clrBtn.className = "btn-danger-soft btn-sm";
     clrBtn.textContent = t("btnResetLearn", lang);
     let armed = false;
     clrBtn.addEventListener("click", () => {
       if (!armed) {
         armed = true;
+        clrBtn.classList.add("is-armed");
         clrBtn.textContent = t("confirmClearHistory", lang);
         window.setTimeout(() => {
           armed = false;
-          if (clrBtn.isConnected) clrBtn.textContent = t("btnResetLearn", lang);
+          if (clrBtn.isConnected) {
+            clrBtn.classList.remove("is-armed");
+            clrBtn.textContent = t("btnResetLearn", lang);
+          }
         }, 3000);
       } else {
         clearCurrencyProgress();
@@ -598,14 +611,14 @@ export class CurrenciesController {
     scH.className = "m-0";
     scH.textContent = t("capScope", lang);
     const scQuick = document.createElement("div");
-    scQuick.className = "flex gap-2 text-xs";
+    scQuick.className = "flex gap-1.5";
     const bAll = document.createElement("button");
     bAll.type = "button";
-    bAll.className = "underline cursor-pointer text-[var(--accent)] bg-transparent border-0 p-0";
+    bAll.className = "btn-utility";
     bAll.textContent = t("optSelectAll", lang);
     const bNone = document.createElement("button");
     bNone.type = "button";
-    bNone.className = "underline cursor-pointer text-[var(--muted)] bg-transparent border-0 p-0";
+    bNone.className = "btn-utility";
     bNone.textContent = t("optSelectNone", lang);
     scQuick.append(bAll, bNone);
     scHead.append(scH, scQuick);
@@ -962,20 +975,32 @@ export class CurrenciesController {
     stage.appendChild(prompt);
     this.root.appendChild(stage);
 
+    const actionBar = document.createElement("div");
+    actionBar.className = "quiz-action-bar";
+    const mainBtns = document.createElement("div");
+    mainBtns.className = "quiz-action-main";
+
     if (q.fmt === "mc" && q.choices) {
       const grid = document.createElement("div");
       grid.className = "grid-2 mb-4";
-      for (const chCode of q.choices) {
+      q.choices.forEach((chCode, chIdx) => {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = "btn-secondary text-left flex items-center gap-2.5";
+        b.className = "btn-answer";
+        const keyBadge = document.createElement("span");
+        keyBadge.className = "answer-key";
+        keyBadge.textContent = String.fromCharCode(65 + chIdx);
+        const body = document.createElement("span");
+        body.className = "answer-body";
         if (q.dir === "c2curr") {
           const cf = COUNTRY_FACTS[chCode];
-          b.textContent = cf ? currencyLabel(cf, lang) : chCode;
+          const label = cf ? currencyLabel(cf, lang) : chCode;
+          body.textContent = label;
+          b.append(keyBadge, body);
           b.addEventListener("click", () => {
             this.answers.push({
               q,
-              given: b.textContent || chCode,
+              given: label,
               ok: cf?.currencyCode === q.facts.currencyCode,
               attempted: true,
             });
@@ -983,15 +1008,17 @@ export class CurrenciesController {
           });
         } else {
           const cc = COUNTRY_BY_CODE[chCode];
-          if (cc) b.appendChild(renderFlagImgOrEmoji(cc.code, cc.name, "flag-thumb"));
+          if (cc) body.appendChild(renderFlagImgOrEmoji(cc.code, cc.name, "flag-thumb"));
+          const label = cc ? countryDisplayName(cc, lang) : chCode;
           const span = document.createElement("span");
-          span.textContent = cc ? countryDisplayName(cc, lang) : chCode;
-          b.appendChild(span);
+          span.textContent = label;
+          body.appendChild(span);
+          b.append(keyBadge, body);
           b.addEventListener("click", () => {
             const ok = cc ? isCountryMatchForCurrQuestion(cc, q) : chCode === q.country.code;
             this.answers.push({
               q,
-              given: span.textContent || chCode,
+              given: label,
               ok,
               attempted: true,
             });
@@ -999,7 +1026,7 @@ export class CurrenciesController {
           });
         }
         grid.appendChild(b);
-      }
+      });
       this.root.appendChild(grid);
     } else {
       const input = document.createElement("input");
@@ -1037,15 +1064,15 @@ export class CurrenciesController {
 
       const subBtn = document.createElement("button");
       subBtn.type = "button";
-      subBtn.className = "btn-primary mr-2";
+      subBtn.className = "btn-primary";
       subBtn.textContent = t("btnSubmitNext", lang);
       subBtn.addEventListener("click", () => submitTyped(false));
-      this.root.appendChild(subBtn);
+      mainBtns.appendChild(subBtn);
     }
 
     const skipBtn = document.createElement("button");
     skipBtn.type = "button";
-    skipBtn.className = "btn-secondary mr-2";
+    skipBtn.className = "btn-secondary";
     skipBtn.textContent = t("btnSkip", lang);
     skipBtn.addEventListener("click", () => {
       this.answers.push({ q, given: "", ok: false, attempted: true });
@@ -1055,9 +1082,22 @@ export class CurrenciesController {
 
     const finBtn = document.createElement("button");
     finBtn.type = "button";
-    finBtn.className = "btn-secondary";
+    finBtn.className = "btn-danger-soft";
     finBtn.textContent = t("btnFinishNow", lang);
     finBtn.addEventListener("click", () => {
+      const activeInput = this.root.querySelector<HTMLInputElement>("input.text-input");
+      const draft = activeInput ? activeInput.value.trim() : this.draftAnswer.trim();
+      if (draft && q.fmt === "type" && this.idx < this.questions.length) {
+        const curQ = this.questions[this.idx];
+        const ok =
+          curQ.dir === "c2curr"
+            ? isCurrencyAnswerMatch(draft, curQ.facts, lang)
+            : Object.values(COUNTRY_BY_CODE).some(
+                (other) => isCountryMatchForCurrQuestion(other, curQ) && isCorrect(draft, other, lang)
+              );
+        this.answers.push({ q: curQ, given: draft, ok, attempted: true });
+        this.idx++;
+      }
       while (this.idx < this.questions.length) {
         this.answers.push({ q: this.questions[this.idx], given: "", ok: false, attempted: false });
         this.idx++;
@@ -1066,7 +1106,9 @@ export class CurrenciesController {
       this.finishRun();
     });
 
-    this.root.append(skipBtn, finBtn);
+    mainBtns.append(skipBtn);
+    actionBar.append(mainBtns, finBtn);
+    this.root.appendChild(actionBar);
   }
 
   private advance(): void {

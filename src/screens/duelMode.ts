@@ -109,6 +109,7 @@ export class DuelController {
   private pollTimer: number | null = null;
   private phaseBoundaryTimer: number | null = null;
   private pollInFlight = false;
+  private inRoomPollFailures = 0;
   private pageHideHandler: (() => void) | null = null;
 
   private room: DuelRoomState | null = null;
@@ -319,6 +320,7 @@ export class DuelController {
 
   private clearHttpRoomState(): void {
     this.clearBoundaryTimer();
+    this.inRoomPollFailures = 0;
     this.activeRoomCode = null;
     this.room = null;
     this.renderedPlayKey = null;
@@ -339,12 +341,12 @@ export class DuelController {
     if (!this.isActiveScreen && !this.activeRoomCode) return;
 
     let delay = 2200;
-    if (this.activeRoomCode && this.room) {
-      if (this.room.status === "lobby") delay = 850;
+    if (this.activeRoomCode) {
+      if (this.connState === "offline") delay = 2400;
+      else if (!this.room) delay = 700;
+      else if (this.room.status === "lobby") delay = 850;
       else if (this.room.status === "finished") delay = 1400;
       else delay = 420;
-    } else if (this.activeRoomCode) {
-      delay = 700;
     }
 
     this.pollTimer = window.setTimeout(() => {
@@ -401,6 +403,7 @@ export class DuelController {
           serverNow?: number;
           room?: DuelRoomState;
           code?: string;
+          message?: string;
         };
 
         if (this.destroyed) return;
@@ -411,11 +414,21 @@ export class DuelController {
           this.connErrorDetail = null;
           if (this.isActiveScreen) this.render();
         } else if (resp.ok && data.room) {
+          this.inRoomPollFailures = 0;
           this.connState = "connected";
           this.connErrorDetail = null;
           this.errorMessage = null;
           this.applyRoomSnapshot(data.room);
           this.scheduleBoundaryPoll(data.room);
+        } else {
+          this.inRoomPollFailures++;
+          if (this.inRoomPollFailures >= 3) {
+            this.connState = "offline";
+            if (typeof data.message === "string" && data.message) {
+              this.connErrorDetail = data.message;
+            }
+            if (this.isActiveScreen) this.render();
+          }
         }
       } else {
         const candidates =
@@ -501,9 +514,17 @@ export class DuelController {
         }
       }
     } catch {
-      if (!this.destroyed && !this.activeRoomCode) {
-        this.connState = "offline";
-        if (this.isActiveScreen) this.render();
+      if (!this.destroyed) {
+        if (!this.activeRoomCode) {
+          this.connState = "offline";
+          if (this.isActiveScreen) this.render();
+        } else {
+          this.inRoomPollFailures++;
+          if (this.inRoomPollFailures >= 3) {
+            this.connState = "offline";
+            if (this.isActiveScreen) this.render();
+          }
+        }
       }
     } finally {
       this.pollInFlight = false;
@@ -777,7 +798,7 @@ export class DuelController {
         this.saveMatchToLocalStats(next);
         this.cb.mascot.say("quizDone");
       }
-    } else if (next.status === "lobby") {
+    } else {
       this.recordedMatchKey = null;
     }
 
@@ -1010,11 +1031,13 @@ export class DuelController {
     mLbl.textContent = t("duelModeLabel", lang);
     cBody.appendChild(mLbl);
     const mRow = document.createElement("div");
-    mRow.className = "chip-row mb-3";
+    mRow.className = "seg-bar mb-3";
     for (const mode of ALL_DUEL_MODES) {
+      const active = this.draftMode === mode;
       const b = document.createElement("button");
       b.type = "button";
-      b.className = this.draftMode === mode ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.className = `seg-btn is-sm${active ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(active));
       b.textContent = t(modeI18nKey(mode), lang);
       b.addEventListener("click", () => {
         this.draftMode = mode;
@@ -1029,16 +1052,18 @@ export class DuelController {
     iLbl.textContent = t("duelInputLabel", lang);
     cBody.appendChild(iLbl);
     const iRow = document.createElement("div");
-    iRow.className = "chip-row mb-3";
+    iRow.className = "seg-bar seg-pill mb-3";
     (
       [
         ["type", t("duelInputType", lang)],
         ["mc", t("duelInputMc", lang)],
       ] as [DuelInputMode, string][]
     ).forEach(([val, lblTxt]) => {
+      const active = this.draftInputMode === val;
       const b = document.createElement("button");
       b.type = "button";
-      b.className = this.draftInputMode === val ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.className = `seg-btn is-sm${active ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(active));
       b.textContent = lblTxt;
       b.addEventListener("click", () => {
         this.draftInputMode = val;
@@ -1161,7 +1186,7 @@ export class DuelController {
     codeRow.className = "flex gap-2 mb-4";
     const codeInp = document.createElement("input");
     codeInp.type = "text";
-    codeInp.maxLength = 8;
+    codeInp.maxLength = 6;
     codeInp.className = "text-input atlas-search-input uppercase tracking-widest font-mono";
     codeInp.placeholder = t("duelCodePh", lang);
     codeInp.value = this.joinCodeDraft;
@@ -1297,7 +1322,7 @@ export class DuelController {
       navigator.clipboard?.writeText(room.code).catch(() => {});
       copyCodeBtn.textContent = t("duelCopiedCode", lang);
       window.setTimeout(() => {
-        if (!this.destroyed) copyCodeBtn.textContent = t("duelCopyCode", lang);
+        if (!this.destroyed && copyCodeBtn.isConnected) copyCodeBtn.textContent = t("duelCopyCode", lang);
       }, 1500);
     });
 
@@ -1310,14 +1335,16 @@ export class DuelController {
       navigator.clipboard?.writeText(inviteUrl).catch(() => {});
       copyInviteBtn.textContent = t("duelCopiedInvite", lang);
       window.setTimeout(() => {
-        if (!this.destroyed) copyInviteBtn.textContent = t("duelCopyInvite", lang);
+        if (!this.destroyed && copyInviteBtn.isConnected) {
+          copyInviteBtn.textContent = t("duelCopyInvite", lang);
+        }
       }, 1500);
     });
     codeWrap.append(lbl, badge, copyCodeBtn, copyInviteBtn);
 
     const leaveBtn = document.createElement("button");
     leaveBtn.type = "button";
-    leaveBtn.className = "btn-secondary btn-sm";
+    leaveBtn.className = "btn-danger-soft btn-sm";
     leaveBtn.textContent = t("duelLeaveBtn", lang);
     leaveBtn.addEventListener("click", () => {
       this.send({ type: "leave_room" });
@@ -1399,12 +1426,14 @@ export class DuelController {
     settingsBox.appendChild(sH);
 
     const mRow = document.createElement("div");
-    mRow.className = "chip-row mb-3";
+    mRow.className = "seg-bar mb-3";
     for (const mode of ALL_DUEL_MODES) {
+      const active = room.mode === mode;
       const b = document.createElement("button");
       b.type = "button";
       b.disabled = !isHost;
-      b.className = room.mode === mode ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.className = `seg-btn is-sm${active ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(active));
       b.textContent = t(modeI18nKey(mode), lang);
       b.addEventListener("click", () => this.send({ type: "update_settings", mode }));
       mRow.appendChild(b);
@@ -1412,17 +1441,19 @@ export class DuelController {
     settingsBox.appendChild(mRow);
 
     const iRow = document.createElement("div");
-    iRow.className = "chip-row mb-3";
+    iRow.className = "seg-bar seg-pill mb-3";
     (
       [
         ["type", t("duelInputType", lang)],
         ["mc", t("duelInputMc", lang)],
       ] as [DuelInputMode, string][]
     ).forEach(([val, lblTxt]) => {
+      const active = room.inputMode === val;
       const b = document.createElement("button");
       b.type = "button";
       b.disabled = !isHost;
-      b.className = room.inputMode === val ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.className = `seg-btn is-sm${active ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(active));
       b.textContent = lblTxt;
       b.addEventListener("click", () => this.send({ type: "update_settings", inputMode: val }));
       iRow.appendChild(b);
@@ -1838,14 +1869,26 @@ export class DuelController {
         };
         const leftBtn = document.createElement("button");
         leftBtn.type = "button";
-        leftBtn.className = "btn-secondary py-3.5 px-4 text-base font-bold";
-        leftBtn.textContent = `← ${t("driveLeft", lang)}`;
+        leftBtn.className = "btn-answer";
+        const lKey = document.createElement("span");
+        lKey.className = "answer-key";
+        lKey.textContent = "L";
+        const lBody = document.createElement("span");
+        lBody.className = "answer-body";
+        lBody.textContent = `← ${t("driveLeft", lang)}`;
+        leftBtn.append(lKey, lBody);
         leftBtn.addEventListener("click", () => sendDrive("L"));
 
         const rightBtn = document.createElement("button");
         rightBtn.type = "button";
-        rightBtn.className = "btn-secondary py-3.5 px-4 text-base font-bold";
-        rightBtn.textContent = `${t("driveRight", lang)} →`;
+        rightBtn.className = "btn-answer";
+        const rKey = document.createElement("span");
+        rKey.className = "answer-key";
+        rKey.textContent = "R";
+        const rBody = document.createElement("span");
+        rBody.className = "answer-body";
+        rBody.textContent = `${t("driveRight", lang)} →`;
+        rightBtn.append(rKey, rBody);
         rightBtn.addEventListener("click", () => sendDrive("R"));
 
         dGrid.append(leftBtn, rightBtn);
@@ -1861,19 +1904,23 @@ export class DuelController {
       } else if (room.inputMode === "mc" && round.options.length > 0) {
         const mcGrid = document.createElement("div");
         mcGrid.className = "grid-2 mb-4";
-        for (const optCode of round.options) {
+        round.options.forEach((optCode, idx) => {
           const b = document.createElement("button");
           b.type = "button";
-          b.className = "btn-secondary text-left justify-start py-3 px-4 flex items-center gap-2.5";
+          b.className = "btn-answer";
+          const kSpan = document.createElement("span");
+          kSpan.className = "answer-key";
+          kSpan.textContent = String.fromCharCode(65 + idx);
           const lbl = document.createElement("span");
+          lbl.className = "answer-body";
           lbl.textContent = this.renderMcOptionLabel(round.kind, optCode, lang);
-          b.appendChild(lbl);
+          b.append(kSpan, lbl);
           b.addEventListener("click", () => {
             if (Date.now() < this.cooldownUntil || this.room?.status !== "playing") return;
             this.send({ type: "guess", answer: optCode, lang });
           });
           mcGrid.appendChild(b);
-        }
+        });
         this.root.appendChild(mcGrid);
       } else {
         const inputRow = document.createElement("div");
@@ -1936,7 +1983,7 @@ export class DuelController {
     foot.className = "flex justify-end";
     const leaveBtn = document.createElement("button");
     leaveBtn.type = "button";
-    leaveBtn.className = "btn-secondary btn-sm";
+    leaveBtn.className = "btn-danger-soft btn-sm";
     leaveBtn.textContent = t("duelLeaveBtn", lang);
     leaveBtn.addEventListener("click", () => {
       this.send({ type: "leave_room" });

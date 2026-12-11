@@ -85,7 +85,14 @@ function isLangMatch(input: string, f: CountryFact): boolean {
     .filter(Boolean);
 
   if (nEn && (enTokens.includes(nEn) || nEn === norm(f.langsEn))) return true;
-  if (nJa && (jaFullTokens.includes(nJa) || jaTokens.includes(nJa.replace(/語$/, "")))) return true;
+  if (
+    nJa &&
+    (nJa === normJa(f.langsJa) ||
+      jaFullTokens.includes(nJa) ||
+      jaTokens.includes(nJa.replace(/語$/, "")))
+  ) {
+    return true;
+  }
   for (const alt of f.langAlts) {
     if (nEn && nEn === norm(alt)) return true;
     if (nJa && nJa === normJa(alt)) return true;
@@ -240,10 +247,11 @@ export class DialLangController {
       this.quizHeaderRenderer(this.root);
     } else {
       const tabs = document.createElement("div");
-      tabs.className = "flex flex-wrap gap-2 mb-4";
+      tabs.className = "seg-bar seg-pill mb-4";
       const bCourse = document.createElement("button");
       bCourse.type = "button";
-      bCourse.className = this.tab === "course" ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      bCourse.className = `seg-btn${this.tab === "course" ? " is-active" : ""}`;
+      bCourse.setAttribute("aria-pressed", String(this.tab === "course"));
       bCourse.textContent = t("capTabCourse", lang);
       bCourse.addEventListener("click", () => {
         this.tab = "course";
@@ -251,7 +259,8 @@ export class DialLangController {
       });
       const bQuick = document.createElement("button");
       bQuick.type = "button";
-      bQuick.className = this.tab === "quick" ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      bQuick.className = `seg-btn${this.tab === "quick" ? " is-active" : ""}`;
+      bQuick.setAttribute("aria-pressed", String(this.tab === "quick"));
       bQuick.textContent = t("capTabQuick", lang);
       bQuick.addEventListener("click", () => {
         this.tab = "quick";
@@ -270,16 +279,18 @@ export class DialLangController {
     const prog = getDialLangLearn();
 
     const topicRow = document.createElement("div");
-    topicRow.className = "chip-row mb-3";
+    topicRow.className = "seg-bar seg-pill mb-3";
     (
       [
         ["dial", t("dialTrackDial", lang)],
         ["lang", t("dialTrackLang", lang)],
       ] as ["dial" | "lang", string][]
     ).forEach(([tp, lbl]) => {
+      const isAct = this.courseTopic === tp;
       const b = document.createElement("button");
       b.type = "button";
-      b.className = this.courseTopic === tp ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.className = `seg-btn is-sm${isAct ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(isAct));
       b.textContent = lbl;
       b.addEventListener("click", () => {
         this.courseTopic = tp;
@@ -290,13 +301,15 @@ export class DialLangController {
     this.root.appendChild(topicRow);
 
     const chips = document.createElement("div");
-    chips.className = "chip-row mb-4";
+    chips.className = "seg-bar mb-4";
     for (const reg of ALL_REGIONS) {
       const b = document.createElement("button");
       b.type = "button";
       const regKey = `${this.courseTopic}:${reg}`;
       const done = Boolean(prog.regions[regKey]?.passed);
-      b.className = reg === this.region ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      const isAct = reg === this.region;
+      b.className = `seg-btn is-sm${isAct ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(isAct));
       b.textContent = `${done ? "✓ " : ""}${regionDisplayName(reg, lang)}`;
       b.addEventListener("click", () => {
         this.region = reg;
@@ -307,20 +320,24 @@ export class DialLangController {
     this.root.appendChild(chips);
 
     const groupRow = document.createElement("div");
-    groupRow.className = "flex flex-wrap items-center gap-1.5 mb-3";
+    groupRow.className = "flex flex-wrap items-center gap-2 mb-3";
     const groupLbl = document.createElement("span");
-    groupLbl.className = "text-xs font-semibold text-[var(--muted)] mr-1";
+    groupLbl.className = "text-xs font-semibold text-[var(--muted)]";
     groupLbl.textContent = t("learnGroupBy", lang);
     groupRow.appendChild(groupLbl);
+    const groupBar = document.createElement("div");
+    groupBar.className = "seg-bar seg-pill";
     (
       [
         ["subregion", t("learnGroupSubregions", lang)],
         ["gdp", t("learnGroupGdp", lang)],
       ] as ["subregion" | "gdp", string][]
     ).forEach(([val, txt]) => {
+      const isAct = this.courseGroupBy === val;
       const b = document.createElement("button");
       b.type = "button";
-      b.className = this.courseGroupBy === val ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.className = `seg-btn is-sm${isAct ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(isAct));
       b.textContent = txt;
       b.addEventListener("click", () => {
         if (this.courseGroupBy !== val) {
@@ -328,8 +345,9 @@ export class DialLangController {
           this.render();
         }
       });
-      groupRow.appendChild(b);
+      groupBar.appendChild(b);
     });
+    groupRow.appendChild(groupBar);
     this.root.appendChild(groupRow);
 
     const subLessons = getLessonsForRegion(this.region, mode);
@@ -440,16 +458,20 @@ export class DialLangController {
 
     const clrBtn = document.createElement("button");
     clrBtn.type = "button";
-    clrBtn.className = "btn-secondary btn-sm";
+    clrBtn.className = "btn-danger-soft btn-sm";
     clrBtn.textContent = t("btnResetLearn", lang);
     let armed = false;
     clrBtn.addEventListener("click", () => {
       if (!armed) {
         armed = true;
+        clrBtn.classList.add("is-armed");
         clrBtn.textContent = t("confirmClearHistory", lang);
         window.setTimeout(() => {
           armed = false;
-          if (clrBtn.isConnected) clrBtn.textContent = t("btnResetLearn", lang);
+          if (clrBtn.isConnected) {
+            clrBtn.classList.remove("is-armed");
+            clrBtn.textContent = t("btnResetLearn", lang);
+          }
         }, 3000);
       } else {
         clearDialLangProgress();
@@ -598,14 +620,14 @@ export class DialLangController {
     scH.className = "m-0";
     scH.textContent = t("capScope", lang);
     const scQuick = document.createElement("div");
-    scQuick.className = "flex gap-2 text-xs";
+    scQuick.className = "flex gap-1.5";
     const bAll = document.createElement("button");
     bAll.type = "button";
-    bAll.className = "underline cursor-pointer text-[var(--accent)] bg-transparent border-0 p-0";
+    bAll.className = "btn-utility";
     bAll.textContent = t("optSelectAll", lang);
     const bNone = document.createElement("button");
     bNone.type = "button";
-    bNone.className = "underline cursor-pointer text-[var(--muted)] bg-transparent border-0 p-0";
+    bNone.className = "btn-utility";
     bNone.textContent = t("optSelectNone", lang);
     scQuick.append(bAll, bNone);
     scHead.append(scH, scQuick);
@@ -868,20 +890,31 @@ export class DialLangController {
     this.root.appendChild(stage);
 
     const target = this.targetLabel(q.facts, q.topic, lang);
+    const actionBar = document.createElement("div");
+    actionBar.className = "quiz-action-bar";
+    const mainBtns = document.createElement("div");
+    mainBtns.className = "quiz-action-main";
+
     if (q.fmt === "mc" && q.choices) {
       const grid = document.createElement("div");
       grid.className = "grid-2 mb-4";
-      for (const ch of q.choices) {
+      q.choices.forEach((ch, chIdx) => {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = "btn-secondary text-left font-semibold";
-        b.textContent = ch;
+        b.className = "btn-answer";
+        const keyBadge = document.createElement("span");
+        keyBadge.className = "answer-key";
+        keyBadge.textContent = String.fromCharCode(65 + chIdx);
+        const body = document.createElement("span");
+        body.className = "answer-body";
+        body.textContent = ch;
+        b.append(keyBadge, body);
         b.addEventListener("click", () => {
           this.answers.push({ q, given: ch, ok: ch === target, attempted: true });
           this.advance();
         });
         grid.appendChild(b);
-      }
+      });
       this.root.appendChild(grid);
     } else {
       const input = document.createElement("input");
@@ -915,15 +948,15 @@ export class DialLangController {
 
       const subBtn = document.createElement("button");
       subBtn.type = "button";
-      subBtn.className = "btn-primary mr-2";
+      subBtn.className = "btn-primary";
       subBtn.textContent = t("btnSubmitNext", lang);
       subBtn.addEventListener("click", () => submitTyped(false));
-      this.root.appendChild(subBtn);
+      mainBtns.appendChild(subBtn);
     }
 
     const skipBtn = document.createElement("button");
     skipBtn.type = "button";
-    skipBtn.className = "btn-secondary mr-2";
+    skipBtn.className = "btn-secondary";
     skipBtn.textContent = t("btnSkip", lang);
     skipBtn.addEventListener("click", () => {
       this.answers.push({ q, given: "", ok: false, attempted: true });
@@ -933,9 +966,18 @@ export class DialLangController {
 
     const finBtn = document.createElement("button");
     finBtn.type = "button";
-    finBtn.className = "btn-secondary";
+    finBtn.className = "btn-danger-soft";
     finBtn.textContent = t("btnFinishNow", lang);
     finBtn.addEventListener("click", () => {
+      const activeInput = this.root.querySelector<HTMLInputElement>("input.text-input");
+      const draft = activeInput ? activeInput.value.trim() : this.draftAnswer.trim();
+      if (draft && q.fmt === "type" && this.idx < this.questions.length) {
+        const curQ = this.questions[this.idx];
+        const ok =
+          curQ.topic === "dial" ? isDialMatch(draft, curQ.facts) : isLangMatch(draft, curQ.facts);
+        this.answers.push({ q: curQ, given: draft, ok, attempted: true });
+        this.idx++;
+      }
       while (this.idx < this.questions.length) {
         this.answers.push({ q: this.questions[this.idx], given: "", ok: false, attempted: false });
         this.idx++;
@@ -944,7 +986,9 @@ export class DialLangController {
       this.finishRun();
     });
 
-    this.root.append(skipBtn, finBtn);
+    mainBtns.append(skipBtn);
+    actionBar.append(mainBtns, finBtn);
+    this.root.appendChild(actionBar);
   }
 
   private advance(): void {

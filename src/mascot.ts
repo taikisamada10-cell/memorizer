@@ -471,6 +471,7 @@ export class MascotGuide {
 
   updateLang(lang: Lang): void {
     this.restoreBtn.textContent = lang === "ja" ? "ガイド" : "Guide";
+    this.hideBtn.title = lang === "ja" ? "ガイドを隠す" : "Hide guide";
   }
 
   say(kind: string): void {

@@ -746,12 +746,10 @@ export async function handleDuelHttpRequest(
         if (room.hostId !== playerId || room.status !== "lobby") {
           return { save: false };
         }
-        if (msg.mode !== undefined) {
-          room.mode = parseDuelMode(msg.mode);
-          if (room.mode === "us" || room.mode === "ac") room.region = "ALL";
-        }
+        if (msg.mode !== undefined) room.mode = parseDuelMode(msg.mode);
         if (msg.inputMode !== undefined) room.inputMode = parseDuelInputMode(msg.inputMode);
         if (msg.region !== undefined) room.region = parseDuelRegion(msg.region);
+        if (room.mode === "us" || room.mode === "ac") room.region = "ALL";
         if (msg.totalRounds !== undefined) room.totalRounds = parseDuelRounds(msg.totalRounds);
         if (msg.isPublic !== undefined) room.isPublic = Boolean(msg.isPublic);
         for (const p of room.players) p.ready = false;

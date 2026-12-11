@@ -236,14 +236,14 @@ export class GeoFactsController {
     scH.className = "m-0";
     scH.textContent = t("capScope", lang);
     const scQuick = document.createElement("div");
-    scQuick.className = "flex gap-2 text-xs";
+    scQuick.className = "flex gap-1.5";
     const bAll = document.createElement("button");
     bAll.type = "button";
-    bAll.className = "underline cursor-pointer text-[var(--accent)] bg-transparent border-0 p-0";
+    bAll.className = "btn-utility";
     bAll.textContent = t("optSelectAll", lang);
     const bNone = document.createElement("button");
     bNone.type = "button";
-    bNone.className = "underline cursor-pointer text-[var(--muted)] bg-transparent border-0 p-0";
+    bNone.className = "btn-utility";
     bNone.textContent = t("optSelectNone", lang);
     scQuick.append(bAll, bNone);
     scHead.append(scH, scQuick);
@@ -599,6 +599,11 @@ export class GeoFactsController {
     stage.appendChild(prompt);
     this.root.appendChild(stage);
 
+    const actionBar = document.createElement("div");
+    actionBar.className = "quiz-action-bar";
+    const mainBtns = document.createElement("div");
+    mainBtns.className = "quiz-action-main";
+
     if (q.track === "drive") {
       const grid = document.createElement("div");
       grid.className = "grid-2 mb-4";
@@ -609,14 +614,26 @@ export class GeoFactsController {
       };
       const btnL = document.createElement("button");
       btnL.type = "button";
-      btnL.className = "btn-secondary text-center py-4 font-bold text-base";
-      btnL.textContent = t("driveLeft", lang);
+      btnL.className = "btn-answer";
+      const keyL = document.createElement("span");
+      keyL.className = "answer-key";
+      keyL.textContent = "L";
+      const bodyL = document.createElement("span");
+      bodyL.className = "answer-body";
+      bodyL.textContent = t("driveLeft", lang);
+      btnL.append(keyL, bodyL);
       btnL.addEventListener("click", () => pickDrive("L"));
 
       const btnR = document.createElement("button");
       btnR.type = "button";
-      btnR.className = "btn-secondary text-center py-4 font-bold text-base";
-      btnR.textContent = t("driveRight", lang);
+      btnR.className = "btn-answer";
+      const keyR = document.createElement("span");
+      keyR.className = "answer-key";
+      keyR.textContent = "R";
+      const bodyR = document.createElement("span");
+      bodyR.className = "answer-body";
+      bodyR.textContent = t("driveRight", lang);
+      btnR.append(keyR, bodyR);
       btnR.addEventListener("click", () => pickDrive("R"));
 
       grid.append(btnL, btnR);
@@ -638,38 +655,48 @@ export class GeoFactsController {
     } else if (q.fmt === "mc" && q.choices) {
       const grid = document.createElement("div");
       grid.className = "grid-2 mb-4";
-      for (const ch of q.choices) {
+      q.choices.forEach((ch, chIdx) => {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = "btn-secondary text-left flex items-center gap-2.5";
+        b.className = "btn-answer";
+        const keyBadge = document.createElement("span");
+        keyBadge.className = "answer-key";
+        keyBadge.textContent = String.fromCharCode(65 + chIdx);
+        const body = document.createElement("span");
+        body.className = "answer-body";
         if (q.track === "sub") {
-          b.textContent = subRegionDisplayName(ch, lang);
+          const label = subRegionDisplayName(ch, lang);
+          body.textContent = label;
+          b.append(keyBadge, body);
           b.addEventListener("click", () => {
             this.answers.push({
               q,
-              given: b.textContent || ch,
+              given: label,
               ok: ch === q.country.subRegion,
               attempted: true,
             });
             this.advance();
           });
         } else if (q.dir === "c2tld") {
-          b.style.fontFamily = "var(--font-mono)";
-          b.textContent = ch;
+          body.style.fontFamily = "var(--font-mono)";
+          body.textContent = ch;
+          b.append(keyBadge, body);
           b.addEventListener("click", () => {
             this.answers.push({ q, given: ch, ok: ch === q.facts.tld, attempted: true });
             this.advance();
           });
         } else {
           const cc = COUNTRY_BY_CODE[ch];
-          if (cc) b.appendChild(renderFlagImgOrEmoji(cc.code, cc.name, "flag-thumb"));
+          if (cc) body.appendChild(renderFlagImgOrEmoji(cc.code, cc.name, "flag-thumb"));
+          const label = cc ? countryDisplayName(cc, lang) : ch;
           const span = document.createElement("span");
-          span.textContent = cc ? countryDisplayName(cc, lang) : ch;
-          b.appendChild(span);
+          span.textContent = label;
+          body.appendChild(span);
+          b.append(keyBadge, body);
           b.addEventListener("click", () => {
             this.answers.push({
               q,
-              given: span.textContent || ch,
+              given: label,
               ok: ch === q.country.code,
               attempted: true,
             });
@@ -677,7 +704,7 @@ export class GeoFactsController {
           });
         }
         grid.appendChild(b);
-      }
+      });
       this.root.appendChild(grid);
     } else {
       const input = document.createElement("input");
@@ -711,15 +738,15 @@ export class GeoFactsController {
 
       const subBtn = document.createElement("button");
       subBtn.type = "button";
-      subBtn.className = "btn-primary mr-2";
+      subBtn.className = "btn-primary";
       subBtn.textContent = t("btnSubmitNext", lang);
       subBtn.addEventListener("click", () => submitTyped(false));
-      this.root.appendChild(subBtn);
+      mainBtns.appendChild(subBtn);
     }
 
     const skipBtn = document.createElement("button");
     skipBtn.type = "button";
-    skipBtn.className = "btn-secondary mr-2";
+    skipBtn.className = "btn-secondary";
     skipBtn.textContent = t("btnSkip", lang);
     skipBtn.addEventListener("click", () => {
       this.answers.push({ q, given: "", ok: false, attempted: true });
@@ -729,9 +756,18 @@ export class GeoFactsController {
 
     const finBtn = document.createElement("button");
     finBtn.type = "button";
-    finBtn.className = "btn-secondary";
+    finBtn.className = "btn-danger-soft";
     finBtn.textContent = t("btnFinishNow", lang);
     finBtn.addEventListener("click", () => {
+      const activeInput = this.root.querySelector<HTMLInputElement>("input.text-input");
+      const draft = activeInput ? activeInput.value.trim() : this.draftAnswer.trim();
+      if (draft && q.fmt === "type" && this.idx < this.questions.length) {
+        const curQ = this.questions[this.idx];
+        const ok =
+          curQ.dir === "c2tld" ? isTldMatch(draft, curQ) : isCorrect(draft, curQ.country, lang);
+        this.answers.push({ q: curQ, given: draft, ok, attempted: true });
+        this.idx++;
+      }
       while (this.idx < this.questions.length) {
         this.answers.push({ q: this.questions[this.idx], given: "", ok: false, attempted: false });
         this.idx++;
@@ -740,7 +776,9 @@ export class GeoFactsController {
       this.finishRun();
     });
 
-    this.root.append(skipBtn, finBtn);
+    mainBtns.append(skipBtn);
+    actionBar.append(mainBtns, finBtn);
+    this.root.appendChild(actionBar);
   }
 
   private advance(): void {

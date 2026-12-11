@@ -286,10 +286,11 @@ export class AreaCodesController {
       this.quizHeaderRenderer(this.root);
     } else {
       const tabs = document.createElement("div");
-      tabs.className = "flex gap-2 mb-4";
+      tabs.className = "seg-bar seg-pill mb-4";
       const bCourse = document.createElement("button");
       bCourse.type = "button";
-      bCourse.className = this.tab === "course" ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      bCourse.className = `seg-btn${this.tab === "course" ? " is-active" : ""}`;
+      bCourse.setAttribute("aria-pressed", String(this.tab === "course"));
       bCourse.textContent = t("capTabCourse", lang);
       bCourse.addEventListener("click", () => {
         this.tab = "course";
@@ -297,7 +298,8 @@ export class AreaCodesController {
       });
       const bQuick = document.createElement("button");
       bQuick.type = "button";
-      bQuick.className = this.tab === "quick" ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      bQuick.className = `seg-btn${this.tab === "quick" ? " is-active" : ""}`;
+      bQuick.setAttribute("aria-pressed", String(this.tab === "quick"));
       bQuick.textContent = t("capTabQuick", lang);
       bQuick.addEventListener("click", () => {
         this.tab = "quick";
@@ -416,7 +418,7 @@ export class AreaCodesController {
         const lp = learn.lessons[l.id];
         const b = document.createElement("button");
         b.type = "button";
-        b.className = lp?.passed ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+        b.className = lp?.passed ? "btn-lesson-chip is-done" : "btn-lesson-chip";
         const label = lang === "ja" ? l.titleJa : l.titleEn;
         b.textContent = `${lp?.passed ? "✓ " : ""}${label} (${l.codes.length})`;
         b.addEventListener("click", () => {
@@ -468,16 +470,20 @@ export class AreaCodesController {
 
     const resetBtn = document.createElement("button");
     resetBtn.type = "button";
-    resetBtn.className = "btn-secondary btn-sm";
+    resetBtn.className = "btn-danger-soft btn-sm";
     resetBtn.textContent = t("acResetBtn", lang);
     let armed = false;
     resetBtn.addEventListener("click", () => {
       if (!armed) {
         armed = true;
+        resetBtn.classList.add("is-armed");
         resetBtn.textContent = t("confirmClearHistory", lang);
         window.setTimeout(() => {
           armed = false;
-          if (resetBtn.isConnected) resetBtn.textContent = t("acResetBtn", lang);
+          if (resetBtn.isConnected) {
+            resetBtn.classList.remove("is-armed");
+            resetBtn.textContent = t("acResetBtn", lang);
+          }
         }, 3000);
       } else {
         clearAreaCodeProgress();
@@ -489,10 +495,11 @@ export class AreaCodesController {
 
   private buildMapStyleToggle(lang: Lang): HTMLDivElement {
     const seg = document.createElement("div");
-    seg.className = "flex gap-1.5";
+    seg.className = "seg-bar seg-pill";
     const bGeo = document.createElement("button");
     bGeo.type = "button";
-    bGeo.className = this.useGeoMap ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+    bGeo.className = `seg-btn is-sm${this.useGeoMap ? " is-active" : ""}`;
+    bGeo.setAttribute("aria-pressed", String(this.useGeoMap));
     bGeo.textContent = t("acViewGeoMap", lang);
     bGeo.addEventListener("click", () => {
       this.useGeoMap = true;
@@ -500,7 +507,8 @@ export class AreaCodesController {
     });
     const bTile = document.createElement("button");
     bTile.type = "button";
-    bTile.className = !this.useGeoMap ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+    bTile.className = `seg-btn is-sm${!this.useGeoMap ? " is-active" : ""}`;
+    bTile.setAttribute("aria-pressed", String(!this.useGeoMap));
     bTile.textContent = t("acViewTileMap", lang);
     bTile.addEventListener("click", () => {
       this.useGeoMap = false;
@@ -676,18 +684,18 @@ export class AreaCodesController {
     scH.className = "m-0";
     scH.textContent = t("capScope", lang);
     const scQuick = document.createElement("div");
-    scQuick.className = "flex gap-2 text-xs";
+    scQuick.className = "flex flex-wrap gap-1.5";
     const b50 = document.createElement("button");
     b50.type = "button";
-    b50.className = "underline cursor-pointer text-[var(--accent)] bg-transparent border-0 p-0";
+    b50.className = "btn-utility";
     b50.textContent = t("acScope50dc", lang);
     const bAll = document.createElement("button");
     bAll.type = "button";
-    bAll.className = "underline cursor-pointer text-[var(--accent)] bg-transparent border-0 p-0";
+    bAll.className = "btn-utility";
     bAll.textContent = t("optSelectAll", lang);
     const bNone = document.createElement("button");
     bNone.type = "button";
-    bNone.className = "underline cursor-pointer text-[var(--muted)] bg-transparent border-0 p-0";
+    bNone.className = "btn-utility";
     bNone.textContent = t("optSelectNone", lang);
     scQuick.append(b50, bAll, bNone);
     scHead.append(scH, scQuick);
@@ -1033,6 +1041,11 @@ export class AreaCodesController {
     }
     this.root.appendChild(promptCard);
 
+    const actionBar = document.createElement("div");
+    actionBar.className = "quiz-action-bar";
+    const mainBtns = document.createElement("div");
+    mainBtns.className = "quiz-action-main";
+
     if (q.fmt === "click") {
       const mapHeader = document.createElement("div");
       mapHeader.className = "flex justify-end mb-2";
@@ -1060,17 +1073,24 @@ export class AreaCodesController {
     } else if (q.fmt === "mc" && q.choices) {
       const grid = document.createElement("div");
       grid.className = "grid-2 mb-4";
-      for (const ch of q.choices) {
+      q.choices.forEach((ch, chIdx) => {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = "btn-secondary text-left";
+        b.className = "btn-answer";
+        const keyBadge = document.createElement("span");
+        keyBadge.className = "answer-key";
+        keyBadge.textContent = String.fromCharCode(65 + chIdx);
+        const body = document.createElement("span");
+        body.className = "answer-body";
         if (q.dir === "code2state") {
           const st = AC_STATE_BY_ID[ch];
-          b.textContent = st ? `${lang === "ja" ? st.ja : st.name} (${st.id})` : ch;
+          const label = st ? `${lang === "ja" ? st.ja : st.name} (${st.id})` : ch;
+          body.textContent = label;
+          b.append(keyBadge, body);
           b.addEventListener("click", () => {
             this.pushAnswer({
               q,
-              given: b.textContent || ch,
+              given: label,
               guessedStateId: ch,
               ok: ch === q.state.id,
               attempted: true,
@@ -1078,7 +1098,8 @@ export class AreaCodesController {
             });
           });
         } else {
-          b.textContent = ch;
+          body.textContent = ch;
+          b.append(keyBadge, body);
           b.addEventListener("click", () => {
             this.pushAnswer({
               q,
@@ -1091,7 +1112,7 @@ export class AreaCodesController {
           });
         }
         grid.appendChild(b);
-      }
+      });
       this.root.appendChild(grid);
     } else {
       const input = document.createElement("input");
@@ -1140,15 +1161,15 @@ export class AreaCodesController {
 
       const subBtn = document.createElement("button");
       subBtn.type = "button";
-      subBtn.className = "btn-primary mr-2";
+      subBtn.className = "btn-primary";
       subBtn.textContent = t("btnSubmitNext", lang);
       subBtn.addEventListener("click", submitTyped);
-      this.root.appendChild(subBtn);
+      mainBtns.appendChild(subBtn);
     }
 
     const skipBtn = document.createElement("button");
     skipBtn.type = "button";
-    skipBtn.className = "btn-secondary mr-2";
+    skipBtn.className = "btn-secondary";
     skipBtn.textContent = t("btnSkip", lang);
     skipBtn.addEventListener("click", () => {
       this.pushAnswer({
@@ -1163,9 +1184,35 @@ export class AreaCodesController {
 
     const finBtn = document.createElement("button");
     finBtn.type = "button";
-    finBtn.className = "btn-secondary";
+    finBtn.className = "btn-danger-soft";
     finBtn.textContent = t("btnFinishNow", lang);
     finBtn.addEventListener("click", () => {
+      const activeInput = this.root.querySelector<HTMLInputElement>("input.text-input");
+      const draft = activeInput ? activeInput.value.trim() : this.draftAnswer.trim();
+      if (draft && q.fmt === "type" && this.idx < this.questions.length) {
+        const curQ = this.questions[this.idx];
+        let ok = false;
+        let guessedStateId: string | null = null;
+        if (curQ.dir === "code2state") {
+          ok = isAreaCodeStateCorrect(draft, curQ.state);
+          guessedStateId =
+            AC_STATES.find((s) => isAreaCodeStateCorrect(draft, s))?.id ??
+            (norm(draft).toUpperCase() in AC_STATE_BY_ID ? norm(draft).toUpperCase() : null);
+        } else {
+          const digits = parseAreaCodeInput(draft);
+          ok = digits.length === 3 && curQ.state.codes.includes(digits);
+          guessedStateId = AC_CODE_TO_STATE[digits]?.id ?? null;
+        }
+        this.answers.push({
+          q: curQ,
+          given: draft,
+          guessedStateId,
+          ok,
+          attempted: true,
+          ms: performance.now() - this.qStartMs,
+        });
+        this.idx++;
+      }
       while (this.idx < this.questions.length) {
         this.answers.push({
           q: this.questions[this.idx],
@@ -1177,9 +1224,12 @@ export class AreaCodesController {
         });
         this.idx++;
       }
+      this.draftAnswer = "";
       this.finishRun();
     });
-    this.root.append(skipBtn, finBtn);
+    mainBtns.append(skipBtn);
+    actionBar.append(mainBtns, finBtn);
+    this.root.appendChild(actionBar);
   }
 
   private finishRun(): void {

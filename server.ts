@@ -19,6 +19,7 @@ import {
 } from "./src/data/duelLogic.ts";
 import { US_STATES } from "./src/data/usStates.ts";
 import { norm } from "./src/i18n.ts";
+import { handleAccountHttpRequest } from "./src/server/accountHttpEngine.ts";
 import { InMemoryDuelStore, handleDuelHttpRequest } from "./src/server/duelHttpEngine.ts";
 import type { Country, Lang, RegionId } from "./src/types.ts";
 
@@ -122,7 +123,7 @@ function clampStr(val: unknown, maxLen: number, fallback = ""): string {
 
 function normalizeRoomCode(val: unknown): string {
   if (typeof val !== "string") return "";
-  return val.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
+  return val.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
 }
 
 function parseInputMode(val: unknown): DuelInputMode {
@@ -707,11 +708,12 @@ function handleGuess(ws: WebSocket, sess: ClientSession, rawAnswer: unknown, raw
 }
 
 const httpDuelStore = new InMemoryDuelStore();
+const httpAccountStore = new InMemoryDuelStore();
 
 async function startServer(): Promise<void> {
   const app = express();
   app.disable("x-powered-by");
-  app.use(express.json({ limit: "32kb" }));
+  app.use(express.json({ limit: "256kb" }));
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true, rooms: rooms.size, players: sessions.size });
@@ -726,6 +728,27 @@ async function startServer(): Promise<void> {
     } catch (err) {
       console.error("Express /api/duel error:", err);
       res.status(500).json({ ok: false, message: "Duel service error." });
+    }
+  });
+
+  app.all(["/api/account", "/.netlify/functions/account"], async (req, res) => {
+    try {
+      const fullUrl = new URL(req.originalUrl || "/api/account", "http://localhost");
+      const out = await handleAccountHttpRequest(
+        req.method,
+        fullUrl,
+        req.body,
+        req.headers as Record<string, string | string[] | undefined>,
+        httpAccountStore
+      );
+      res.setHeader("cache-control", "no-store");
+      if (out.setCookie) {
+        res.setHeader("set-cookie", out.setCookie);
+      }
+      res.status(out.status).json(out.body);
+    } catch (err) {
+      console.error("Express /api/account error:", err);
+      res.status(500).json({ ok: false, message: "Account service error." });
     }
   });
 
@@ -802,11 +825,12 @@ async function startServer(): Promise<void> {
           break;
         }
         case "create_room": {
+          const mode = parseDuelMode(msg.mode);
           createRoomForSession(ws, sess, {
             isPublic: Boolean(msg.isPublic),
-            mode: parseDuelMode(msg.mode),
+            mode,
             inputMode: parseInputMode(msg.inputMode),
-            region: parseRegion(msg.region),
+            region: mode === "us" || mode === "ac" ? "ALL" : parseRegion(msg.region),
             totalRounds: parseRounds(msg.totalRounds),
           });
           break;
@@ -839,7 +863,7 @@ async function startServer(): Promise<void> {
               isPublic: true,
               mode: desiredMode,
               inputMode: parseInputMode(msg.inputMode),
-              region: parseRegion(msg.region),
+              region: desiredMode === "us" || desiredMode === "ac" ? "ALL" : parseRegion(msg.region),
               totalRounds: parseRounds(msg.totalRounds),
             });
           }
@@ -852,6 +876,7 @@ async function startServer(): Promise<void> {
           if (msg.mode !== undefined) room.mode = parseDuelMode(msg.mode);
           if (msg.inputMode !== undefined) room.inputMode = parseInputMode(msg.inputMode);
           if (msg.region !== undefined) room.region = parseRegion(msg.region);
+          if (room.mode === "us" || room.mode === "ac") room.region = "ALL";
           if (msg.totalRounds !== undefined) room.totalRounds = parseRounds(msg.totalRounds);
           if (msg.isPublic !== undefined) room.isPublic = Boolean(msg.isPublic);
           for (const p of room.players.values()) p.ready = false;

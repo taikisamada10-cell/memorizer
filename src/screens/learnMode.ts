@@ -241,6 +241,7 @@ export class LearnController {
   private deckState: FlashDeckState | null = null;
   private flashKeyHandler: ((e: KeyboardEvent) => void) | null = null;
   private practiceTimerId: number | null = null;
+  private practiceTimeoutId: number | null = null;
   private practiceKeyHandler: ((e: KeyboardEvent) => void) | null = null;
 
   private showTips = false;
@@ -342,6 +343,10 @@ export class LearnController {
     if (this.practiceTimerId !== null) {
       window.clearInterval(this.practiceTimerId);
       this.practiceTimerId = null;
+    }
+    if (this.practiceTimeoutId !== null) {
+      window.clearTimeout(this.practiceTimeoutId);
+      this.practiceTimeoutId = null;
     }
     if (this.practiceKeyHandler) {
       window.removeEventListener("keydown", this.practiceKeyHandler);
@@ -466,9 +471,11 @@ export class LearnController {
       ["ac", t("learnTopicAreaCodes", lang)],
     ];
     for (const [tp, label] of items) {
+      const isAct = this.topic === tp;
       const b = document.createElement("button");
       b.type = "button";
-      b.className = `${this.topic === tp ? "btn-primary btn-sm" : "btn-secondary btn-sm"} tabular-nums`;
+      b.className = `seg-btn is-sm${isAct ? " is-active" : ""} tabular-nums`;
+      b.setAttribute("aria-pressed", String(isAct));
       const { done, total } = this.getTopicMasteryCounts(tp);
       b.textContent =
         done === total
@@ -734,20 +741,24 @@ export class LearnController {
 
   private buildGroupByRow(lang: Lang): HTMLDivElement {
     const wrap = document.createElement("div");
-    wrap.className = "flex flex-wrap items-center gap-1.5";
+    wrap.className = "flex flex-wrap items-center gap-2";
     const lbl = document.createElement("span");
-    lbl.className = "text-xs font-semibold text-[var(--muted)] mr-1";
+    lbl.className = "text-xs font-semibold text-[var(--muted)]";
     lbl.textContent = t("learnGroupBy", lang);
     wrap.appendChild(lbl);
+    const bar = document.createElement("div");
+    bar.className = "seg-bar seg-pill";
     (
       [
         ["subregion", t("learnGroupSubregions", lang)],
         ["gdp", t("learnGroupGdp", lang)],
       ] as ["subregion" | "gdp", string][]
     ).forEach(([val, txt]) => {
+      const isAct = this.lessonGroupBy === val;
       const b = document.createElement("button");
       b.type = "button";
-      b.className = this.lessonGroupBy === val ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.className = `seg-btn is-sm${isAct ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(isAct));
       b.textContent = txt;
       b.addEventListener("click", () => {
         if (this.lessonGroupBy !== val) {
@@ -755,14 +766,15 @@ export class LearnController {
           this.render();
         }
       });
-      wrap.appendChild(b);
+      bar.appendChild(b);
     });
+    wrap.appendChild(bar);
     return wrap;
   }
 
   private buildStudyModeToggle(lang: Lang): HTMLDivElement {
     const seg = document.createElement("div");
-    seg.className = "flex flex-wrap gap-1.5";
+    seg.className = "seg-bar";
     (
       [
         ["explore", t("learnModeExplore", lang)],
@@ -772,9 +784,11 @@ export class LearnController {
         ["scramble", t("learnModeScramble", lang)],
       ] as [StudyMode, string][]
     ).forEach(([val, label]) => {
+      const isAct = this.studyMode === val;
       const b = document.createElement("button");
       b.type = "button";
-      b.className = `${this.studyMode === val ? "btn-primary btn-sm" : "btn-secondary btn-sm"} whitespace-nowrap shrink-0`;
+      b.className = `seg-btn is-sm${isAct ? " is-active" : ""} whitespace-nowrap shrink-0`;
+      b.setAttribute("aria-pressed", String(isAct));
       b.textContent = label;
       b.addEventListener("click", () => {
         if (this.studyMode !== val) {
@@ -790,7 +804,7 @@ export class LearnController {
 
   private buildPracticeModeToggle(lang: Lang): HTMLDivElement {
     const seg = document.createElement("div");
-    seg.className = "flex flex-wrap gap-1.5";
+    seg.className = "seg-bar";
     (
       [
         ["flashcards", t("learnModeFlashcards", lang)],
@@ -799,9 +813,11 @@ export class LearnController {
         ["scramble", t("learnModeScramble", lang)],
       ] as [PracticeMode, string][]
     ).forEach(([val, label]) => {
+      const isAct = this.practiceMode === val;
       const b = document.createElement("button");
       b.type = "button";
-      b.className = `${this.practiceMode === val ? "btn-primary btn-sm" : "btn-secondary btn-sm"} whitespace-nowrap shrink-0`;
+      b.className = `seg-btn is-sm${isAct ? " is-active" : ""} whitespace-nowrap shrink-0`;
+      b.setAttribute("aria-pressed", String(isAct));
       b.textContent = label;
       b.addEventListener("click", () => {
         if (this.practiceMode !== val) {
@@ -1105,7 +1121,10 @@ export class LearnController {
       if (canReverseFlashcard(topic)) {
         const swapBtn = document.createElement("button");
         swapBtn.type = "button";
-        swapBtn.className = state.reverse ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+        swapBtn.className = state.reverse
+          ? "btn-secondary btn-sm !border-[rgba(115,32,12,0.45)] !text-[var(--accent)] !bg-white/95"
+          : "btn-secondary btn-sm";
+        swapBtn.setAttribute("aria-pressed", String(state.reverse));
         swapBtn.textContent = t("learnFlashSwapDir", lang);
         swapBtn.addEventListener("click", () => {
           state.reverse = !state.reverse;
@@ -1680,11 +1699,19 @@ export class LearnController {
     const ROUND_SIZE = 6;
     let pool = shuffleArr(allItems);
     const buildRounds = (list: PracticeItem[]) => {
+      if (list.length === 0) return [[]];
       const out: PracticeItem[][] = [];
       for (let i = 0; i < list.length; i += ROUND_SIZE) {
         out.push(list.slice(i, i + ROUND_SIZE));
       }
-      return out.length > 0 ? out : [list];
+      if (out.length >= 2 && out[out.length - 1].length === 1) {
+        const last = out[out.length - 1];
+        const prev = out[out.length - 2];
+        if (prev.length > 2) {
+          last.unshift(prev.pop()!);
+        }
+      }
+      return out;
     };
     let rounds = buildRounds(pool);
     let roundIdx = 0;
@@ -1699,7 +1726,15 @@ export class LearnController {
     let rightOrder: PracticeItem[] = [];
     let useAltRight = false;
 
+    const clearWrongTimer = () => {
+      if (this.practiceTimeoutId !== null) {
+        window.clearTimeout(this.practiceTimeoutId);
+        this.practiceTimeoutId = null;
+      }
+    };
+
     const initRound = () => {
+      clearWrongTimer();
       const roundItems = rounds[roundIdx] || [];
       const distinctMatchKeys = new Set(roundItems.map((it) => it.matchKey));
       useAltRight =
@@ -1863,6 +1898,7 @@ export class LearnController {
         if (!lItem || !rItem) return;
 
         if (getMatchKey(lItem) === getMatchKey(rItem)) {
+          clearWrongTimer();
           matchedLeft.add(lItem.key);
           matchedRight.add(rItem.key);
           selectedLeftKey = null;
@@ -1874,13 +1910,16 @@ export class LearnController {
           }
           draw();
         } else {
+          clearWrongTimer();
           mistakes++;
           wrongKeys = [lItem.key, rItem.key];
           selectedLeftKey = null;
           selectedRightKey = null;
           draw();
-          window.setTimeout(() => {
-            if (!host.isConnected) return;
+          const curRound = roundIdx;
+          this.practiceTimeoutId = window.setTimeout(() => {
+            this.practiceTimeoutId = null;
+            if (!host.isConnected || roundIdx !== curRound) return;
             wrongKeys = null;
             draw();
           }, 420);
@@ -2176,18 +2215,24 @@ export class LearnController {
         btn.type = "button";
         btn.disabled = chosenKey !== null;
         let cls = "mc-btn";
-        let prefix = `${optIdx + 1}. `;
+        let keyLabel = String(optIdx + 1);
         if (chosenKey !== null) {
           if (opt.matchKey === cur.matchKey) {
             cls += " is-right";
-            prefix = "✓ ";
+            keyLabel = "✓";
           } else if (opt.matchKey === chosenKey) {
             cls += " is-wrong";
-            prefix = "✗ ";
+            keyLabel = "✗";
           }
         }
         btn.className = cls;
-        btn.textContent = `${prefix}${opt.text}`;
+        const keyBadge = document.createElement("span");
+        keyBadge.className = "answer-key";
+        keyBadge.textContent = keyLabel;
+        const body = document.createElement("span");
+        body.className = "answer-body";
+        body.textContent = opt.text;
+        btn.append(keyBadge, body);
         btn.addEventListener("click", () => pickOption(opt));
         optsGrid.appendChild(btn);
       });
@@ -2864,13 +2909,14 @@ export class LearnController {
     if (masteredRegs === ALL_REGIONS.length) this.appendMasteryBanner(lang, this.topic);
 
     const chips = document.createElement("div");
-    chips.className = "chip-row mb-4";
+    chips.className = "seg-bar mb-4";
     for (const reg of ALL_REGIONS) {
       const b = document.createElement("button");
       b.type = "button";
       const isCur = reg === this.currentRegion;
       const isDone = Boolean(prog.regions[reg]?.ok);
-      b.className = isCur ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.className = `seg-btn is-sm${isCur ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(isCur));
       b.textContent = `${isDone ? "✓ " : ""}${regionDisplayName(reg, lang)}`;
       b.addEventListener("click", () => {
         this.currentRegion = reg;
@@ -3177,13 +3223,14 @@ export class LearnController {
     if (masteredRegs === ALL_REGIONS.length) this.appendMasteryBanner(lang, topic);
 
     const chips = document.createElement("div");
-    chips.className = "chip-row mb-4";
+    chips.className = "seg-bar mb-4";
     for (const reg of ALL_REGIONS) {
       const b = document.createElement("button");
       b.type = "button";
       const isCur = reg === this.currentRegion;
       const isDone = Boolean(prog.regions[regionKey(reg)]?.passed);
-      b.className = isCur ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.className = `seg-btn is-sm${isCur ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(isCur));
       b.textContent = `${isDone ? "✓ " : ""}${regionDisplayName(reg, lang)}`;
       b.addEventListener("click", () => {
         this.currentRegion = reg;
@@ -3450,7 +3497,7 @@ export class LearnController {
         const lp = learn.lessons[l.id];
         const b = document.createElement("button");
         b.type = "button";
-        b.className = lp?.passed ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+        b.className = lp?.passed ? "btn-lesson-chip is-done" : "btn-lesson-chip";
         const label = lang === "ja" ? l.titleJa : l.titleEn;
         b.textContent = `${lp?.passed ? "✓ " : ""}${label} (${l.codes.length})`;
         b.addEventListener("click", () => {
@@ -3494,10 +3541,11 @@ export class LearnController {
 
   private buildAcMapStyleToggle(lang: Lang): HTMLDivElement {
     const seg = document.createElement("div");
-    seg.className = "flex gap-1.5";
+    seg.className = "seg-bar seg-pill";
     const bGeo = document.createElement("button");
     bGeo.type = "button";
-    bGeo.className = this.useAcGeoMap ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+    bGeo.className = `seg-btn is-sm${this.useAcGeoMap ? " is-active" : ""}`;
+    bGeo.setAttribute("aria-pressed", String(this.useAcGeoMap));
     bGeo.textContent = t("acViewGeoMap", lang);
     bGeo.addEventListener("click", () => {
       this.useAcGeoMap = true;
@@ -3505,7 +3553,8 @@ export class LearnController {
     });
     const bTile = document.createElement("button");
     bTile.type = "button";
-    bTile.className = !this.useAcGeoMap ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+    bTile.className = `seg-btn is-sm${!this.useAcGeoMap ? " is-active" : ""}`;
+    bTile.setAttribute("aria-pressed", String(!this.useAcGeoMap));
     bTile.textContent = t("acViewTileMap", lang);
     bTile.addEventListener("click", () => {
       this.useAcGeoMap = false;
@@ -4467,7 +4516,7 @@ export class LearnController {
         const lp = learn.lessons[l.id];
         const b = document.createElement("button");
         b.type = "button";
-        b.className = lp?.passed ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+        b.className = lp?.passed ? "btn-lesson-chip is-done" : "btn-lesson-chip";
         const label = lang === "ja" ? l.titleJa : l.titleEn;
         b.textContent = `${lp?.passed ? "✓ " : ""}${label} (${l.states.length})`;
         b.addEventListener("click", () => {
@@ -4700,16 +4749,20 @@ export class LearnController {
   ): void {
     const resetBtn = document.createElement("button");
     resetBtn.type = "button";
-    resetBtn.className = "btn-secondary btn-sm";
+    resetBtn.className = "btn-danger-soft btn-sm";
     resetBtn.textContent = t(labelKey, lang);
     let armed = false;
     resetBtn.addEventListener("click", () => {
       if (!armed) {
         armed = true;
+        resetBtn.classList.add("is-armed");
         resetBtn.textContent = t("confirmClearHistory", lang);
         window.setTimeout(() => {
           armed = false;
-          if (resetBtn.isConnected) resetBtn.textContent = t(labelKey, lang);
+          if (resetBtn.isConnected) {
+            resetBtn.classList.remove("is-armed");
+            resetBtn.textContent = t(labelKey, lang);
+          }
         }, 3000);
       } else {
         onConfirm();

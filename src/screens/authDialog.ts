@@ -1,7 +1,6 @@
 import {
   clearAccountError,
   getAccountState,
-  openNetlifyAuthModal,
   signInWithUsername,
   signOutAccount,
   signUpWithUsername,
@@ -17,6 +16,7 @@ export function openAuthDialog(
   initialTab: "signup" | "login" = "signup",
   onAuthChanged?: () => void
 ): void {
+  clearAccountError();
   document.getElementById("auth-dialog")?.remove();
   const dlg = document.createElement("dialog");
   dlg.id = "auth-dialog";
@@ -31,6 +31,7 @@ export function openAuthDialog(
   let openedSinceSignIn = accountState.status === "signed_in";
 
   const closeAndCleanup = () => {
+    clearAccountError();
     unsub?.();
     unsub = null;
     if (dlg.open) dlg.close();
@@ -38,6 +39,7 @@ export function openAuthDialog(
   };
 
   dlg.addEventListener("close", () => {
+    clearAccountError();
     unsub?.();
     unsub = null;
     dlg.remove();
@@ -95,7 +97,7 @@ export function openAuthDialog(
 
       const outBtn = document.createElement("button");
       outBtn.type = "button";
-      outBtn.className = "btn-primary btn-sm";
+      outBtn.className = "btn-danger-soft btn-sm";
       outBtn.textContent = t("accSignOutBtn", lang);
       outBtn.addEventListener("click", async () => {
         draftPass = "";
@@ -111,62 +113,24 @@ export function openAuthDialog(
       return;
     }
 
-    // Card 1: Netlify Identity Modal
-    const netlifyBox = document.createElement("div");
-    netlifyBox.className = "glass-panel mb-4";
-    const nTitle = document.createElement("div");
-    nTitle.className = "font-bold text-sm mb-1";
-    nTitle.textContent = t("accNetlifyTitle", lang);
-    const nSub = document.createElement("p");
-    nSub.className = "text-xs text-[var(--muted)] m-0 mb-3";
-    nSub.textContent = t("accNetlifySubtitle", lang);
-
-    const nRow = document.createElement("div");
-    nRow.className = "flex flex-wrap gap-2";
-    const nSignUp = document.createElement("button");
-    nSignUp.type = "button";
-    nSignUp.className = "btn-primary btn-sm";
-    nSignUp.textContent = t("accNetlifySignUpBtn", lang);
-    nSignUp.addEventListener("click", () => {
-      openNetlifyAuthModal("signup");
-    });
-
-    const nLogIn = document.createElement("button");
-    nLogIn.type = "button";
-    nLogIn.className = "btn-secondary btn-sm";
-    nLogIn.textContent = t("accNetlifyLogInBtn", lang);
-    nLogIn.addEventListener("click", () => {
-      openNetlifyAuthModal("login");
-    });
-    nRow.append(nSignUp, nLogIn);
-    netlifyBox.append(nTitle, nSub, nRow);
-
-    if (accountState.errorKey === "accNetlifyUnavailable") {
-      const warn = document.createElement("div");
-      warn.className =
-        "text-xs font-semibold text-[#5e3b07] bg-[rgba(180,120,40,0.1)] border border-[rgba(180,120,40,0.28)] rounded-lg p-2.5 mt-3";
-      warn.textContent = t("accNetlifyUnavailable", lang);
-      netlifyBox.appendChild(warn);
-    }
-    dlg.appendChild(netlifyBox);
-
-    // Card 2: Browser Account Sign Up / Log In
-    const localBox = document.createElement("div");
-    localBox.className = "glass-panel";
+    const card = document.createElement("div");
+    card.className = "glass-panel";
     const lTitle = document.createElement("div");
     lTitle.className = "font-bold text-sm mb-1";
     lTitle.textContent = t("accTitle", lang);
     const lSub = document.createElement("p");
     lSub.className = "text-xs text-[var(--muted)] m-0 mb-3";
     lSub.textContent = t("accSubtitle", lang);
-    localBox.append(lTitle, lSub);
+    card.append(lTitle, lSub);
 
     const tabs = document.createElement("div");
-    tabs.className = "chip-row mb-3";
+    tabs.className = "seg-bar seg-pill seg-full mb-3";
     (["signup", "login"] as const).forEach((tab) => {
+      const isAct = authTab === tab;
       const b = document.createElement("button");
       b.type = "button";
-      b.className = authTab === tab ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.className = `seg-btn${isAct ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(isAct));
       b.textContent = tab === "signup" ? t("accTabSignUp", lang) : t("accTabSignIn", lang);
       b.addEventListener("click", () => {
         authTab = tab;
@@ -175,7 +139,7 @@ export function openAuthDialog(
       });
       tabs.appendChild(b);
     });
-    localBox.appendChild(tabs);
+    card.appendChild(tabs);
 
     const form = document.createElement("form");
     form.className = "space-y-2.5";
@@ -231,7 +195,7 @@ export function openAuthDialog(
       form.appendChild(cLbl);
     }
 
-    if (accountState.errorKey && accountState.errorKey !== "accNetlifyUnavailable") {
+    if (accountState.errorKey) {
       const errBox = document.createElement("div");
       errBox.className =
         "text-xs font-semibold text-[#8f2419] bg-[rgba(166,52,38,0.08)] border border-[rgba(166,52,38,0.28)] rounded-lg p-2.5";
@@ -267,8 +231,8 @@ export function openAuthDialog(
       }
     });
 
-    localBox.appendChild(form);
-    dlg.appendChild(localBox);
+    card.appendChild(form);
+    dlg.appendChild(card);
     requestAnimationFrame(() => uInp.focus());
   };
 

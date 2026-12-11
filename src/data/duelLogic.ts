@@ -398,7 +398,14 @@ export function isLangMatch(input: string, f: CountryFact): boolean {
     .filter(Boolean);
 
   if (nEn && (enTokens.includes(nEn) || nEn === norm(f.langsEn))) return true;
-  if (nJa && (jaFullTokens.includes(nJa) || jaTokens.includes(nJa.replace(/語$/, "")))) return true;
+  if (
+    nJa &&
+    (nJa === normJa(f.langsJa) ||
+      jaFullTokens.includes(nJa) ||
+      jaTokens.includes(nJa.replace(/語$/, "")))
+  ) {
+    return true;
+  }
   for (const alt of f.langAlts) {
     if (nEn && nEn === norm(alt)) return true;
     if (nJa && nJa === normJa(alt)) return true;

@@ -1,7 +1,6 @@
 import {
   clearAccountError,
   getAccountState,
-  openNetlifyAuthModal,
   signInWithUsername,
   signOutAccount,
   signUpWithUsername,
@@ -72,6 +71,7 @@ function renderProfileAvatar(meta: ProfileMeta, size: "sm" | "lg"): HTMLSpanElem
 }
 
 export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => void): void {
+  clearAccountError();
   document.getElementById("profile-dialog")?.remove();
   const dlg = document.createElement("dialog");
   dlg.id = "profile-dialog";
@@ -89,6 +89,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
   let accountCardEl: HTMLDivElement | null = null;
 
   const cleanup = () => {
+    clearAccountError();
     unsubAccount?.();
     unsubAccount = null;
     if (dlg.open) dlg.close();
@@ -96,6 +97,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
   };
 
   dlg.addEventListener("close", () => {
+    clearAccountError();
     unsubAccount?.();
     unsubAccount = null;
     dlg.remove();
@@ -111,21 +113,19 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
     const titleWrap = document.createElement("div");
     const titleEl = document.createElement("div");
     titleEl.className = "font-bold text-base";
-    titleEl.textContent = t("accNetlifyTitle", lang);
+    titleEl.textContent = t("accTitle", lang);
     const subEl = document.createElement("div");
     subEl.className = "text-xs text-[var(--muted)]";
-    subEl.textContent = t("accNetlifySubtitle", lang);
+    subEl.textContent = t("accSubtitle", lang);
     titleWrap.append(titleEl, subEl);
     headRow.appendChild(titleWrap);
 
     if (accountState.status === "signed_in") {
       const badge = document.createElement("span");
       badge.className = "code-chip text-xs font-semibold";
-      const providerPrefix =
-        accountState.providerId === "netlify" ? `${t("accNetlifyBadge", lang)} · ` : "";
       badge.textContent = accountState.syncing
         ? t("accSyncingBadge", lang)
-        : `✓ ${providerPrefix}${t("accSyncedBadge", lang)}`;
+        : `✓ ${t("accSyncedBadge", lang)}`;
       headRow.appendChild(badge);
     }
     accCard.appendChild(headRow);
@@ -166,7 +166,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
 
       const outBtn = document.createElement("button");
       outBtn.type = "button";
-      outBtn.className = "btn-secondary btn-sm";
+      outBtn.className = "btn-danger-soft btn-sm";
       outBtn.textContent = t("accSignOutBtn", lang);
       outBtn.addEventListener("click", async () => {
         draftAuthPass = "";
@@ -189,54 +189,14 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       return;
     }
 
-    // Primary Netlify Identity modal triggers (registers & authenticates directly via Netlify Dashboard)
-    const netlifyRow = document.createElement("div");
-    netlifyRow.className = "flex flex-wrap items-center gap-2 mb-3";
-
-    const netlifySignUpBtn = document.createElement("button");
-    netlifySignUpBtn.type = "button";
-    netlifySignUpBtn.className = "btn-primary btn-sm";
-    netlifySignUpBtn.textContent = t("accNetlifySignUpBtn", lang);
-    netlifySignUpBtn.addEventListener("click", () => {
-      openNetlifyAuthModal("signup");
-    });
-
-    const netlifyLogInBtn = document.createElement("button");
-    netlifyLogInBtn.type = "button";
-    netlifyLogInBtn.className = "btn-secondary btn-sm";
-    netlifyLogInBtn.textContent = t("accNetlifyLogInBtn", lang);
-    netlifyLogInBtn.addEventListener("click", () => {
-      openNetlifyAuthModal("login");
-    });
-
-    netlifyRow.append(netlifySignUpBtn, netlifyLogInBtn);
-    accCard.appendChild(netlifyRow);
-
-    if (accountState.errorKey === "accNetlifyUnavailable") {
-      const warnBox = document.createElement("div");
-      warnBox.className =
-        "text-xs font-semibold text-[#5e3b07] bg-[rgba(180,120,40,0.1)] border border-[rgba(180,120,40,0.28)] rounded-lg p-2.5 mb-3";
-      warnBox.textContent = t("accNetlifyUnavailable", lang);
-      accCard.appendChild(warnBox);
-    }
-
-    // Collapsible offline browser account fallback so non-Netlify previews stay usable
-    const localFallbackDet = document.createElement("details");
-    localFallbackDet.className = "pt-2 border-t border-[var(--line)]";
-    if (accountState.errorKey && accountState.errorKey !== "accNetlifyUnavailable") {
-      localFallbackDet.open = true;
-    }
-    const localSummary = document.createElement("summary");
-    localSummary.className = "text-xs font-semibold text-[var(--muted)] cursor-pointer mb-2";
-    localSummary.textContent = t("accNetlifyLocalToggle", lang);
-    localFallbackDet.appendChild(localSummary);
-
     const tabRow = document.createElement("div");
-    tabRow.className = "chip-row mb-3";
+    tabRow.className = "seg-bar seg-pill seg-full mb-3";
     (["signup", "signin"] as const).forEach((tab) => {
+      const isAct = authTab === tab;
       const tb = document.createElement("button");
       tb.type = "button";
-      tb.className = authTab === tab ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      tb.className = `seg-btn${isAct ? " is-active" : ""}`;
+      tb.setAttribute("aria-pressed", String(isAct));
       tb.textContent = tab === "signup" ? t("accTabSignUp", lang) : t("accTabSignIn", lang);
       tb.addEventListener("click", () => {
         authTab = tab;
@@ -245,7 +205,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       });
       tabRow.appendChild(tb);
     });
-    localFallbackDet.appendChild(tabRow);
+    accCard.appendChild(tabRow);
 
     const form = document.createElement("form");
     form.className = "space-y-2.5";
@@ -301,7 +261,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       form.appendChild(confLbl);
     }
 
-    if (accountState.errorKey && accountState.errorKey !== "accNetlifyUnavailable") {
+    if (accountState.errorKey) {
       const errBox = document.createElement("div");
       errBox.className =
         "text-xs font-semibold text-[#8f2419] bg-[rgba(166,52,38,0.08)] border border-[rgba(166,52,38,0.28)] rounded-lg p-2.5";
@@ -313,7 +273,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
     actions.className = "flex flex-wrap items-center gap-2 pt-0.5";
     const submitBtn = document.createElement("button");
     submitBtn.type = "submit";
-    submitBtn.className = "btn-secondary btn-sm";
+    submitBtn.className = "btn-primary btn-sm";
     submitBtn.disabled = accountState.syncing;
     submitBtn.textContent = accountState.syncing
       ? t("accSyncingBadge", lang)
@@ -347,8 +307,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       }
     });
 
-    localFallbackDet.appendChild(form);
-    accCard.appendChild(localFallbackDet);
+    accCard.appendChild(form);
   };
 
   const renderBody = () => {
@@ -669,13 +628,15 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
         lbl.className = "text-xs font-semibold text-[var(--muted)] mb-1";
         lbl.textContent = labelText;
         const chips = document.createElement("div");
-        chips.className = "chip-row";
+        chips.className = "seg-bar";
         const syncChips = () => {
           chips.replaceChildren();
           for (const opt of options) {
+            const isAct = currentVal === opt.id;
             const b = document.createElement("button");
             b.type = "button";
-            b.className = currentVal === opt.id ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+            b.className = `seg-btn is-sm${isAct ? " is-active" : ""}`;
+            b.setAttribute("aria-pressed", String(isAct));
             b.textContent = lang === "ja" ? opt.ja : opt.en;
             b.addEventListener("click", () => {
               currentVal = opt.id;
@@ -770,7 +731,7 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       cosTitle.textContent = `${t("cosmeticWardrobeTitle", lang)} (${unlockedCosmetics.size}/${RARE_COSMETICS.length})`;
       const noneBtn = document.createElement("button");
       noneBtn.type = "button";
-      noneBtn.className = draftChar.cosmetic === "none" ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      noneBtn.className = draftChar.cosmetic === "none" ? "btn-secondary btn-sm" : "btn-utility";
       noneBtn.textContent = t("cosmeticNone", lang);
       cosHdr.append(cosTitle, noneBtn);
       cosSection.appendChild(cosHdr);
@@ -784,10 +745,11 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       cosGrid.className = "cosmetic-grid";
 
       const syncCosmeticGrid = () => {
-        noneBtn.className =
-          draftChar.cosmetic === "none" && !previewCosmetic
-            ? "btn-primary btn-sm"
-            : "btn-secondary btn-sm";
+        const isNone = draftChar.cosmetic === "none" && !previewCosmetic;
+        noneBtn.className = isNone
+          ? "btn-secondary btn-sm !border-[rgba(115,32,12,0.4)] !text-[var(--accent)]"
+          : "btn-utility";
+        noneBtn.setAttribute("aria-pressed", String(isNone));
         if (previewCosmetic && previewCosmetic !== "none") {
           const def = RARE_COSMETIC_BY_ID[previewCosmetic];
           previewNoteEl.classList.remove("hidden");
@@ -986,7 +948,8 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       chipWrap.className = "inline-flex items-center gap-1";
       const swBtn = document.createElement("button");
       swBtn.type = "button";
-      swBtn.className = `${isCur ? "btn-primary" : "btn-secondary"} btn-sm inline-flex items-center gap-1.5`;
+      swBtn.className = `${isCur ? "btn-lesson-chip is-done" : "btn-lesson-chip"} inline-flex items-center gap-1.5`;
+      swBtn.setAttribute("aria-pressed", String(isCur));
       swBtn.appendChild(renderProfileAvatar(snap.meta, "sm"));
       const nmSpan = document.createElement("span");
       nmSpan.textContent = snap.meta.name;
@@ -1007,20 +970,24 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       }
       chipWrap.appendChild(swBtn);
 
-      if (items.length > 1) {
+      if (items.length > 1 && !(isCur && accountState.status === "signed_in")) {
         const delBtn = document.createElement("button");
         delBtn.type = "button";
-        delBtn.className = "btn-secondary btn-sm";
+        delBtn.className = "btn-danger-soft btn-sm";
         delBtn.title = t("profDeleteBtn", lang);
         delBtn.textContent = "×";
         let armed = false;
         delBtn.addEventListener("click", () => {
           if (!armed) {
             armed = true;
+            delBtn.classList.add("is-armed");
             delBtn.textContent = t("profDeleteBtn", lang);
             window.setTimeout(() => {
               armed = false;
-              if (delBtn.isConnected) delBtn.textContent = "×";
+              if (delBtn.isConnected) {
+                delBtn.classList.remove("is-armed");
+                delBtn.textContent = "×";
+              }
             }, 2500);
           } else if (deleteProfile(snap.meta.id)) {
             onProfileChanged?.();

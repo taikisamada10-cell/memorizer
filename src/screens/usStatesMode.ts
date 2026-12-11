@@ -221,14 +221,14 @@ export class UsStatesController {
     scH.className = "m-0";
     scH.textContent = t("capScope", lang);
     const scQuick = document.createElement("div");
-    scQuick.className = "flex gap-2 text-xs";
+    scQuick.className = "flex gap-1.5";
     const bAll = document.createElement("button");
     bAll.type = "button";
-    bAll.className = "underline cursor-pointer text-[var(--accent)] bg-transparent border-0 p-0";
+    bAll.className = "btn-utility";
     bAll.textContent = t("optSelectAll", lang);
     const bNone = document.createElement("button");
     bNone.type = "button";
-    bNone.className = "underline cursor-pointer text-[var(--muted)] bg-transparent border-0 p-0";
+    bNone.className = "btn-utility";
     bNone.textContent = t("optSelectNone", lang);
     scQuick.append(bAll, bNone);
     scHead.append(scH, scQuick);
@@ -442,10 +442,11 @@ export class UsStatesController {
 
   private buildMapStyleToggle(lang: Lang): HTMLDivElement {
     const seg = document.createElement("div");
-    seg.className = "flex gap-1.5";
+    seg.className = "seg-bar seg-pill";
     const bGeo = document.createElement("button");
     bGeo.type = "button";
-    bGeo.className = this.useGeoMap ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+    bGeo.className = `seg-btn is-sm${this.useGeoMap ? " is-active" : ""}`;
+    bGeo.setAttribute("aria-pressed", String(this.useGeoMap));
     bGeo.textContent = t("acViewGeoMap", lang);
     bGeo.addEventListener("click", () => {
       this.useGeoMap = true;
@@ -453,7 +454,8 @@ export class UsStatesController {
     });
     const bTile = document.createElement("button");
     bTile.type = "button";
-    bTile.className = !this.useGeoMap ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+    bTile.className = `seg-btn is-sm${!this.useGeoMap ? " is-active" : ""}`;
+    bTile.setAttribute("aria-pressed", String(!this.useGeoMap));
     bTile.textContent = t("acViewTileMap", lang);
     bTile.addEventListener("click", () => {
       this.useGeoMap = false;
@@ -497,7 +499,10 @@ export class UsStatesController {
       const main = document.createElement("div");
       main.className = "text-2xl font-bold my-1";
       main.style.fontFamily = "var(--font-disp)";
-      main.textContent = t("usClickPrompt", lang, { state: stLabel, capital: capLabel });
+      main.textContent =
+        q.dir === "cap2s"
+          ? t("usClickCap2SPrompt", lang, { capital: capLabel })
+          : t("usClickPrompt", lang, { state: stLabel, capital: capLabel });
       promptCard.appendChild(main);
     } else if (q.dir === "s2cap") {
       const codeEl = document.createElement("div");
@@ -515,6 +520,11 @@ export class UsStatesController {
       promptCard.appendChild(capEl);
     }
     this.root.appendChild(promptCard);
+
+    const actionBar = document.createElement("div");
+    actionBar.className = "quiz-action-bar";
+    const mainBtns = document.createElement("div");
+    mainBtns.className = "quiz-action-main";
 
     if (q.fmt === "click") {
       const mapHeader = document.createElement("div");
@@ -543,29 +553,36 @@ export class UsStatesController {
     } else if (q.fmt === "mc" && q.choices) {
       const grid = document.createElement("div");
       grid.className = "grid-2 mb-4";
-      for (const chId of q.choices) {
+      q.choices.forEach((chId, chIdx) => {
         const chSt = US_STATE_BY_ID[chId];
         const b = document.createElement("button");
         b.type = "button";
-        b.className = "btn-secondary text-left";
-        b.textContent = chSt
+        b.className = "btn-answer";
+        const keyBadge = document.createElement("span");
+        keyBadge.className = "answer-key";
+        keyBadge.textContent = String.fromCharCode(65 + chIdx);
+        const body = document.createElement("span");
+        body.className = "answer-body";
+        const label = chSt
           ? q.dir === "s2cap"
             ? lang === "ja"
               ? chSt.capJa
               : chSt.capEn
             : `${lang === "ja" ? chSt.ja : chSt.name} (${chSt.id})`
           : chId;
+        body.textContent = label;
+        b.append(keyBadge, body);
         b.addEventListener("click", () => {
           this.answers.push({
             q,
-            given: b.textContent || chId,
+            given: label,
             ok: chId === q.state.id,
             attempted: true,
           });
           this.advance();
         });
         grid.appendChild(b);
-      }
+      });
       this.root.appendChild(grid);
     } else {
       const input = document.createElement("input");
@@ -603,15 +620,15 @@ export class UsStatesController {
 
       const subBtn = document.createElement("button");
       subBtn.type = "button";
-      subBtn.className = "btn-primary mr-2";
+      subBtn.className = "btn-primary";
       subBtn.textContent = t("btnSubmitNext", lang);
       subBtn.addEventListener("click", () => submitTyped(false));
-      this.root.appendChild(subBtn);
+      mainBtns.appendChild(subBtn);
     }
 
     const skipBtn = document.createElement("button");
     skipBtn.type = "button";
-    skipBtn.className = "btn-secondary mr-2";
+    skipBtn.className = "btn-secondary";
     skipBtn.textContent = t("btnSkip", lang);
     skipBtn.addEventListener("click", () => {
       this.answers.push({
@@ -626,9 +643,20 @@ export class UsStatesController {
 
     const finBtn = document.createElement("button");
     finBtn.type = "button";
-    finBtn.className = "btn-secondary";
+    finBtn.className = "btn-danger-soft";
     finBtn.textContent = t("btnFinishNow", lang);
     finBtn.addEventListener("click", () => {
+      const activeInput = this.root.querySelector<HTMLInputElement>("input.text-input");
+      const draft = activeInput ? activeInput.value.trim() : this.draftAnswer.trim();
+      if (draft && q.fmt === "type" && this.idx < this.questions.length) {
+        const curQ = this.questions[this.idx];
+        const ok =
+          curQ.dir === "s2cap"
+            ? isUsCapitalMatch(draft, curQ.state)
+            : isUsStateNameMatch(draft, curQ.state);
+        this.answers.push({ q: curQ, given: draft, ok, attempted: true });
+        this.idx++;
+      }
       while (this.idx < this.questions.length) {
         this.answers.push({
           q: this.questions[this.idx],
@@ -641,7 +669,9 @@ export class UsStatesController {
       this.draftAnswer = "";
       this.finishRun();
     });
-    this.root.append(skipBtn, finBtn);
+    mainBtns.append(skipBtn);
+    actionBar.append(mainBtns, finBtn);
+    this.root.appendChild(actionBar);
   }
 
   private advance(): void {

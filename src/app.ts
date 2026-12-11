@@ -448,7 +448,7 @@ export class WorldQuizApp {
     this.leaveBarEl.append(msg, acts);
   }
 
-  private abortAllQuizzes(): void {
+  private abortAllQuizzes(includeDuel = true): void {
     if (this.quizTimerHandle) {
       window.clearInterval(this.quizTimerHandle);
       this.quizTimerHandle = null;
@@ -466,7 +466,7 @@ export class WorldQuizApp {
     this.geoCtrl.abortRun();
     this.usCtrl.abortRun();
     this.acCtrl.abortRun();
-    this.duelCtrl.abortRun();
+    if (includeDuel) this.duelCtrl.abortRun();
   }
 
   private setLang(lang: Lang): void {
@@ -499,6 +499,7 @@ export class WorldQuizApp {
   }
 
   private handleExternalProfileChange(): void {
+    this.abortAllQuizzes(false);
     this.lang = getStoredLang();
     this.mapStyle = getStoredMapStyle();
     this.listMode = getStoredListMode();
@@ -507,7 +508,11 @@ export class WorldQuizApp {
     this.mascot.updateLang(this.lang);
     this.renderTopbar();
     applyLangToDom(this.shellEl, this.lang);
-    this.rerenderActiveScreen();
+    if (this.currentScreen === "quiz" || this.currentScreen === "find") {
+      this.show("start");
+    } else {
+      this.rerenderActiveScreen();
+    }
   }
 
   show(id: ScreenId): void {
@@ -669,9 +674,11 @@ export class WorldQuizApp {
       ["ac", t("quizTypeAreaCodes", this.lang)],
     ];
     for (const [cat, label] of items) {
+      const isAct = active === cat;
       const b = document.createElement("button");
       b.type = "button";
-      b.className = active === cat ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.className = `seg-btn is-sm${isAct ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(isAct));
       b.textContent = label;
       b.addEventListener("click", () => {
         this.openQuizCategory(cat);
@@ -896,11 +903,13 @@ export class WorldQuizApp {
     titleWrap.appendChild(h1);
 
     const langToggle = document.createElement("div");
-    langToggle.className = "chip-row shrink-0";
+    langToggle.className = "seg-bar seg-pill shrink-0";
     (["en", "ja"] as Lang[]).forEach((l) => {
+      const isAct = this.lang === l;
       const b = document.createElement("button");
       b.type = "button";
-      b.className = this.lang === l ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.className = `seg-btn is-sm${isAct ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(isAct));
       b.textContent = l === "en" ? "English" : "日本語";
       b.addEventListener("click", () => this.setLang(l));
       langToggle.appendChild(b);
@@ -1436,14 +1445,14 @@ export class WorldQuizApp {
     rH.className = "m-0";
     rH.textContent = t("optRegions", this.lang);
     const regQuick = document.createElement("div");
-    regQuick.className = "flex gap-2 text-xs";
+    regQuick.className = "flex gap-1.5";
     const bAll = document.createElement("button");
     bAll.type = "button";
-    bAll.className = "underline cursor-pointer text-[var(--accent)] bg-transparent border-0 p-0";
+    bAll.className = "btn-utility";
     bAll.textContent = t("optSelectAll", this.lang);
     const bNone = document.createElement("button");
     bNone.type = "button";
-    bNone.className = "underline cursor-pointer text-[var(--muted)] bg-transparent border-0 p-0";
+    bNone.className = "btn-utility";
     bNone.textContent = t("optSelectNone", this.lang);
     regQuick.append(bAll, bNone);
     regHead.append(rH, regQuick);
@@ -1786,25 +1795,34 @@ export class WorldQuizApp {
     }
 
     let activeInput: HTMLInputElement | null = null;
-    const btns = document.createElement("div");
-    btns.className = "flex flex-wrap gap-2";
+    const actionBar = document.createElement("div");
+    actionBar.className = "quiz-action-bar";
+    const mainBtns = document.createElement("div");
+    mainBtns.className = "quiz-action-main";
 
     if (ctx.game === "mc") {
       const choices = this.quizMcChoices[this.quizIdx] || this.buildCountryMcChoices(current);
       const choiceGrid = document.createElement("div");
       choiceGrid.className = "grid-2 mb-4";
-      for (const chCode of choices) {
+      choices.forEach((chCode, chIdx) => {
         const ch = COUNTRY_BY_CODE[chCode];
-        if (!ch) continue;
+        if (!ch) return;
         const b = document.createElement("button");
         b.type = "button";
-        b.className = "btn-secondary text-left font-semibold";
-        b.textContent = countryDisplayName(ch, this.lang);
+        b.className = "btn-answer";
+        const keyBadge = document.createElement("span");
+        keyBadge.className = "answer-key";
+        keyBadge.textContent = String.fromCharCode(65 + chIdx);
+        const body = document.createElement("span");
+        body.className = "answer-body";
+        const chLabel = countryDisplayName(ch, this.lang);
+        body.textContent = chLabel;
+        b.append(keyBadge, body);
         b.addEventListener("click", () => {
           const ms = performance.now() - this.questionStartMs;
           this.pushAnswer({
             country: current,
-            given: countryDisplayName(ch, this.lang),
+            given: chLabel,
             givenCode: ch.code,
             ok: ch.code === current.code,
             attempted: true,
@@ -1812,7 +1830,7 @@ export class WorldQuizApp {
           });
         });
         choiceGrid.appendChild(b);
-      }
+      });
       el.appendChild(choiceGrid);
     } else {
       const input = document.createElement("input");
@@ -1855,7 +1873,7 @@ export class WorldQuizApp {
       bSub.className = "btn-primary";
       bSub.textContent = t("btnSubmitNext", this.lang);
       bSub.addEventListener("click", submitTyped);
-      btns.appendChild(bSub);
+      mainBtns.appendChild(bSub);
     }
 
     const bSkip = document.createElement("button");
@@ -1876,7 +1894,7 @@ export class WorldQuizApp {
 
     const bFin = document.createElement("button");
     bFin.type = "button";
-    bFin.className = "btn-secondary";
+    bFin.className = "btn-danger-soft";
     bFin.textContent = t("btnFinishNow", this.lang);
 
     const finConfirm = document.createElement("div");
@@ -1916,8 +1934,9 @@ export class WorldQuizApp {
       renderFinConfirm();
       finConfirm.style.display = "flex";
     });
-    btns.append(bSkip, bFin);
-    el.appendChild(btns);
+    mainBtns.append(bSkip);
+    actionBar.append(mainBtns, bFin);
+    el.appendChild(actionBar);
     if (this.showFinishConfirm) renderFinConfirm();
     el.appendChild(finConfirm);
   }
@@ -2014,7 +2033,7 @@ export class WorldQuizApp {
     }
 
     const btns = document.createElement("div");
-    btns.className = "flex flex-wrap gap-2";
+    btns.className = "quiz-action-bar";
     const bSkip = document.createElement("button");
     bSkip.type = "button";
     bSkip.className = "btn-secondary";
@@ -2039,7 +2058,7 @@ export class WorldQuizApp {
 
     const bFin = document.createElement("button");
     bFin.type = "button";
-    bFin.className = "btn-secondary";
+    bFin.className = "btn-danger-soft";
     bFin.id = "find-fin";
     bFin.addEventListener("click", () => {
       const rem = this.quizOrder.length - this.quizIdx;

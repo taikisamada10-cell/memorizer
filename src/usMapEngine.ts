@@ -79,9 +79,9 @@ function decodeRing(topo: UsTopoJson, arcIndices: number[]): [number, number][] 
 
 export function loadUsAtlas(): Promise<boolean> {
   if (US_ATLAS.loaded) return Promise.resolve(true);
-  if (US_ATLAS.failed) return Promise.resolve(false);
   if (loadPromise) return loadPromise;
 
+  US_ATLAS.failed = false;
   US_ATLAS.loading = true;
   loadPromise = (async () => {
     let topo: UsTopoJson | null = null;
@@ -99,6 +99,7 @@ export function loadUsAtlas(): Promise<boolean> {
     if (!topo?.objects?.states?.geometries) {
       US_ATLAS.loading = false;
       US_ATLAS.failed = true;
+      loadPromise = null;
       return false;
     }
 
@@ -166,6 +167,7 @@ export function loadUsAtlas(): Promise<boolean> {
     US_ATLAS.loaded = Object.keys(shapes).length >= 50;
     US_ATLAS.loading = false;
     US_ATLAS.failed = !US_ATLAS.loaded;
+    if (!US_ATLAS.loaded) loadPromise = null;
     return US_ATLAS.loaded;
   })();
 

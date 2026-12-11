@@ -184,10 +184,11 @@ export class CapitalsController {
       this.quizHeaderRenderer(this.root);
     } else {
       const tabs = document.createElement("div");
-      tabs.className = "flex gap-2 mb-4";
+      tabs.className = "seg-bar seg-pill mb-4";
       const bCourse = document.createElement("button");
       bCourse.type = "button";
-      bCourse.className = this.tab === "course" ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      bCourse.className = `seg-btn${this.tab === "course" ? " is-active" : ""}`;
+      bCourse.setAttribute("aria-pressed", String(this.tab === "course"));
       bCourse.textContent = t("capTabCourse", lang);
       bCourse.addEventListener("click", () => {
         this.tab = "course";
@@ -195,7 +196,8 @@ export class CapitalsController {
       });
       const bQuick = document.createElement("button");
       bQuick.type = "button";
-      bQuick.className = this.tab === "quick" ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      bQuick.className = `seg-btn${this.tab === "quick" ? " is-active" : ""}`;
+      bQuick.setAttribute("aria-pressed", String(this.tab === "quick"));
       bQuick.textContent = t("capTabQuick", lang);
       bQuick.addEventListener("click", () => {
         this.tab = "quick";
@@ -214,12 +216,14 @@ export class CapitalsController {
     const prog = getCapitalsLearn();
 
     const chips = document.createElement("div");
-    chips.className = "chip-row mb-4";
+    chips.className = "seg-bar mb-4";
     for (const reg of ALL_REGIONS) {
       const b = document.createElement("button");
       b.type = "button";
       const done = Boolean(prog.regions[reg]?.passed);
-      b.className = reg === this.region ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      const isAct = reg === this.region;
+      b.className = `seg-btn is-sm${isAct ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(isAct));
       b.textContent = `${done ? "✓ " : ""}${regionDisplayName(reg, lang)}`;
       b.addEventListener("click", () => {
         this.region = reg;
@@ -230,20 +234,24 @@ export class CapitalsController {
     this.root.appendChild(chips);
 
     const groupRow = document.createElement("div");
-    groupRow.className = "flex flex-wrap items-center gap-1.5 mb-3";
+    groupRow.className = "flex flex-wrap items-center gap-2 mb-3";
     const groupLbl = document.createElement("span");
-    groupLbl.className = "text-xs font-semibold text-[var(--muted)] mr-1";
+    groupLbl.className = "text-xs font-semibold text-[var(--muted)]";
     groupLbl.textContent = t("learnGroupBy", lang);
     groupRow.appendChild(groupLbl);
+    const groupBar = document.createElement("div");
+    groupBar.className = "seg-bar seg-pill";
     (
       [
         ["subregion", t("learnGroupSubregions", lang)],
         ["gdp", t("learnGroupGdp", lang)],
       ] as ["subregion" | "gdp", string][]
     ).forEach(([val, txt]) => {
+      const isAct = this.courseGroupBy === val;
       const b = document.createElement("button");
       b.type = "button";
-      b.className = this.courseGroupBy === val ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      b.className = `seg-btn is-sm${isAct ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(isAct));
       b.textContent = txt;
       b.addEventListener("click", () => {
         if (this.courseGroupBy !== val) {
@@ -251,8 +259,9 @@ export class CapitalsController {
           this.render();
         }
       });
-      groupRow.appendChild(b);
+      groupBar.appendChild(b);
     });
+    groupRow.appendChild(groupBar);
     this.root.appendChild(groupRow);
 
     const subLessons = getLessonsForRegion(this.region, mode);
@@ -355,16 +364,20 @@ export class CapitalsController {
 
     const clrBtn = document.createElement("button");
     clrBtn.type = "button";
-    clrBtn.className = "btn-secondary btn-sm";
+    clrBtn.className = "btn-danger-soft btn-sm";
     clrBtn.textContent = t("btnResetLearn", lang);
     let armed = false;
     clrBtn.addEventListener("click", () => {
       if (!armed) {
         armed = true;
+        clrBtn.classList.add("is-armed");
         clrBtn.textContent = t("confirmClearHistory", lang);
         window.setTimeout(() => {
           armed = false;
-          if (clrBtn.isConnected) clrBtn.textContent = t("btnResetLearn", lang);
+          if (clrBtn.isConnected) {
+            clrBtn.classList.remove("is-armed");
+            clrBtn.textContent = t("btnResetLearn", lang);
+          }
         }, 3000);
       } else {
         clearCapitalsProgress();
@@ -475,14 +488,14 @@ export class CapitalsController {
     scH.className = "m-0";
     scH.textContent = t("capScope", lang);
     const scQuick = document.createElement("div");
-    scQuick.className = "flex gap-2 text-xs";
+    scQuick.className = "flex gap-1.5";
     const bAll = document.createElement("button");
     bAll.type = "button";
-    bAll.className = "underline cursor-pointer text-[var(--accent)] bg-transparent border-0 p-0";
+    bAll.className = "btn-utility";
     bAll.textContent = t("optSelectAll", lang);
     const bNone = document.createElement("button");
     bNone.type = "button";
-    bNone.className = "underline cursor-pointer text-[var(--muted)] bg-transparent border-0 p-0";
+    bNone.className = "btn-utility";
     bNone.textContent = t("optSelectNone", lang);
     scQuick.append(bAll, bNone);
     scHead.append(scH, scQuick);
@@ -769,21 +782,29 @@ export class CapitalsController {
     this.root.appendChild(stage);
 
     let activeInput: HTMLInputElement | null = null;
-    const btns = document.createElement("div");
-    btns.className = "flex flex-wrap gap-2";
+    const actionBar = document.createElement("div");
+    actionBar.className = "quiz-action-bar";
+    const mainBtns = document.createElement("div");
+    mainBtns.className = "quiz-action-main";
 
     if (q.fmt === "mc" && q.choices) {
       const grid = document.createElement("div");
       grid.className = "grid-2 mb-4";
-      for (const chCode of q.choices) {
+      q.choices.forEach((chCode, chIdx) => {
         const chCountry = COUNTRY_BY_CODE[chCode];
-        if (!chCountry) continue;
+        if (!chCountry) return;
         const b = document.createElement("button");
         b.type = "button";
-        b.className = "btn-secondary text-left flex items-center gap-2.5";
+        b.className = "btn-answer";
+        const keyBadge = document.createElement("span");
+        keyBadge.className = "answer-key";
+        keyBadge.textContent = String.fromCharCode(65 + chIdx);
+        const body = document.createElement("span");
+        body.className = "answer-body";
         if (q.dir === "c2c") {
           const capLabel = capitalDisplayName(chCountry, lang);
-          b.textContent = capLabel;
+          body.textContent = capLabel;
+          b.append(keyBadge, body);
           b.addEventListener("click", () => {
             const ok =
               chCountry.code === q.country.code || isCapitalCorrect(chCountry.capEn, q.country);
@@ -794,11 +815,12 @@ export class CapitalsController {
             else this.render();
           });
         } else {
-          b.appendChild(renderFlagImgOrEmoji(chCountry.code, chCountry.name, "flag-thumb"));
+          body.appendChild(renderFlagImgOrEmoji(chCountry.code, chCountry.name, "flag-thumb"));
           const span = document.createElement("span");
           const cLabel = countryDisplayName(chCountry, lang);
           span.textContent = cLabel;
-          b.appendChild(span);
+          body.appendChild(span);
+          b.append(keyBadge, body);
           b.addEventListener("click", () => {
             this.answers.push({
               q,
@@ -813,7 +835,7 @@ export class CapitalsController {
           });
         }
         grid.appendChild(b);
-      }
+      });
       this.root.appendChild(grid);
     } else {
       const input = document.createElement("input");
@@ -859,7 +881,7 @@ export class CapitalsController {
       bSub.className = "btn-primary";
       bSub.textContent = t("btnSubmitNext", lang);
       bSub.addEventListener("click", () => submitCurrent(false));
-      btns.appendChild(bSub);
+      mainBtns.appendChild(bSub);
     }
 
     const bSkip = document.createElement("button");
@@ -876,7 +898,7 @@ export class CapitalsController {
 
     const bFin = document.createElement("button");
     bFin.type = "button";
-    bFin.className = "btn-secondary";
+    bFin.className = "btn-danger-soft";
     bFin.textContent = t("btnFinishNow", lang);
     bFin.addEventListener("click", () => {
       const typed = activeInput ? activeInput.value.trim() : "";
@@ -894,8 +916,9 @@ export class CapitalsController {
       this.finishRun();
     });
 
-    btns.append(bSkip, bFin);
-    this.root.appendChild(btns);
+    mainBtns.append(bSkip);
+    actionBar.append(mainBtns, bFin);
+    this.root.appendChild(actionBar);
   }
 
   private finishRun(): void {

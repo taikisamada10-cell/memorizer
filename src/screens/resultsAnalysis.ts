@@ -163,7 +163,10 @@ export function openCountryModal(
   const syncFlagUi = () => {
     flagStage.style.display = flagExpanded ? "flex" : "none";
     flagBtn.style.display = flagExpanded ? "none" : "inline-flex";
-    expandFlagBtn.className = `${flagExpanded ? "btn-primary btn-sm" : "btn-secondary btn-sm"} whitespace-nowrap shrink-0`;
+    expandFlagBtn.className = flagExpanded
+      ? "btn-secondary btn-sm !border-[rgba(115,32,12,0.45)] !text-[var(--accent)] whitespace-nowrap shrink-0"
+      : "btn-secondary btn-sm whitespace-nowrap shrink-0";
+    expandFlagBtn.setAttribute("aria-pressed", String(flagExpanded));
     expandFlagBtn.textContent = flagExpanded
       ? `⤡ ${t("reviewShrinkFlag", lang)}`
       : `⤢ ${t("reviewExpandFlag", lang)}`;
@@ -190,7 +193,7 @@ export function openCountryModal(
     mapBar.className = "flex flex-wrap items-center justify-between gap-2 mb-2";
 
     const scopeRow = document.createElement("div");
-    scopeRow.className = "flex flex-wrap gap-1.5";
+    scopeRow.className = "seg-bar seg-pill";
     const scopeButtons = new Map<"country" | "region" | "world", HTMLButtonElement>();
     const scopes: ("country" | "region" | "world")[] = hasShape
       ? ["country", "region", "world"]
@@ -198,7 +201,9 @@ export function openCountryModal(
 
     const syncScopeBtns = () => {
       for (const [k, btn] of scopeButtons.entries()) {
-        btn.className = `${scope === k ? "btn-primary btn-sm" : "btn-secondary btn-sm"} whitespace-nowrap shrink-0`;
+        const isAct = scope === k;
+        btn.className = `seg-btn is-sm${isAct ? " is-active" : ""} whitespace-nowrap shrink-0`;
+        btn.setAttribute("aria-pressed", String(isAct));
       }
     };
 
@@ -229,7 +234,10 @@ export function openCountryModal(
     expandMapBtn.className = "btn-secondary btn-sm whitespace-nowrap shrink-0";
     const syncExpandUi = () => {
       dlg.classList.toggle("is-map-expanded", expanded);
-      expandMapBtn.className = `${expanded ? "btn-primary btn-sm" : "btn-secondary btn-sm"} whitespace-nowrap shrink-0`;
+      expandMapBtn.className = expanded
+        ? "btn-secondary btn-sm !border-[rgba(115,32,12,0.45)] !text-[var(--accent)] whitespace-nowrap shrink-0"
+        : "btn-secondary btn-sm whitespace-nowrap shrink-0";
+      expandMapBtn.setAttribute("aria-pressed", String(expanded));
       expandMapBtn.textContent = expanded
         ? `⤡ ${t("reviewShrinkMap", lang)}`
         : `⤢ ${t("reviewExpandMap", lang)}`;
@@ -476,7 +484,7 @@ export function renderResultsScreen(container: HTMLElement, payload: ResultsPayl
       await navigator.clipboard.writeText(summary);
       btnCopy.textContent = t("copiedSummary", lang);
       window.setTimeout(() => {
-        btnCopy.textContent = t("btnCopySummary", lang);
+        if (btnCopy.isConnected) btnCopy.textContent = t("btnCopySummary", lang);
       }, 1800);
     } catch {
       // ignore clipboard restrictions
@@ -533,14 +541,16 @@ export function renderResultsScreen(container: HTMLElement, payload: ResultsPayl
   container.appendChild(actions);
 
   const tabRow = document.createElement("div");
-  tabRow.className = "flex gap-2 mb-4";
+  tabRow.className = "seg-bar seg-pill mb-4";
   const btnStatsTab = document.createElement("button");
   btnStatsTab.type = "button";
-  btnStatsTab.className = "btn-primary btn-sm";
+  btnStatsTab.className = "seg-btn is-active";
+  btnStatsTab.setAttribute("aria-pressed", "true");
   btnStatsTab.textContent = t("tabShowStats", lang);
   const btnAnsTab = document.createElement("button");
   btnAnsTab.type = "button";
-  btnAnsTab.className = "btn-secondary btn-sm";
+  btnAnsTab.className = "seg-btn";
+  btnAnsTab.setAttribute("aria-pressed", "false");
   btnAnsTab.textContent = t("tabShowAnswers", lang);
   tabRow.appendChild(btnStatsTab);
   tabRow.appendChild(btnAnsTab);
@@ -555,8 +565,10 @@ export function renderResultsScreen(container: HTMLElement, payload: ResultsPayl
   let statsBuilt = false;
   let ansBuilt = false;
   const showStats = () => {
-    btnStatsTab.className = "btn-primary btn-sm";
-    btnAnsTab.className = "btn-secondary btn-sm";
+    btnStatsTab.className = "seg-btn is-active";
+    btnAnsTab.className = "seg-btn";
+    btnStatsTab.setAttribute("aria-pressed", "true");
+    btnAnsTab.setAttribute("aria-pressed", "false");
     statsPanel.style.display = "";
     ansPanel.style.display = "none";
     if (!statsBuilt) {
@@ -565,8 +577,10 @@ export function renderResultsScreen(container: HTMLElement, payload: ResultsPayl
     }
   };
   const showAnswers = () => {
-    btnStatsTab.className = "btn-secondary btn-sm";
-    btnAnsTab.className = "btn-primary btn-sm";
+    btnStatsTab.className = "seg-btn";
+    btnAnsTab.className = "seg-btn is-active";
+    btnStatsTab.setAttribute("aria-pressed", "false");
+    btnAnsTab.setAttribute("aria-pressed", "true");
     statsPanel.style.display = "none";
     ansPanel.style.display = "";
     if (!ansBuilt) {
@@ -1119,16 +1133,20 @@ function buildAnalysisPanel(panel: HTMLElement, payload: ResultsPayload, regList
 
     const clrBtn = document.createElement("button");
     clrBtn.type = "button";
-    clrBtn.className = "btn-secondary btn-sm";
+    clrBtn.className = "btn-danger-soft btn-sm";
     clrBtn.textContent = t("btnClearHistory", lang);
     let armed = false;
     clrBtn.addEventListener("click", () => {
       if (!armed) {
         armed = true;
+        clrBtn.classList.add("is-armed");
         clrBtn.textContent = t("confirmClearHistory", lang);
         window.setTimeout(() => {
           armed = false;
-          if (clrBtn.isConnected) clrBtn.textContent = t("btnClearHistory", lang);
+          if (clrBtn.isConnected) {
+            clrBtn.classList.remove("is-armed");
+            clrBtn.textContent = t("btnClearHistory", lang);
+          }
         }, 3000);
       } else {
         clearHistoryStorage();
@@ -1149,7 +1167,7 @@ function buildAnswersPanel(
 ): void {
   let filter: "all" | "missed" | "correct" = "all";
   const subTabs = document.createElement("div");
-  subTabs.className = "flex gap-2 mb-3";
+  subTabs.className = "seg-bar seg-pill mb-3";
   const tblWrap = document.createElement("div");
   tblWrap.className = "glass-panel overflow-x-auto";
 
@@ -1207,17 +1225,19 @@ function buildAnswersPanel(
   };
 
   (["all", "missed", "correct"] as const).forEach((f) => {
+    const isAct = f === filter;
     const b = document.createElement("button");
     b.type = "button";
-    b.className = f === filter ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+    b.className = `seg-btn is-sm${isAct ? " is-active" : ""}`;
+    b.setAttribute("aria-pressed", String(isAct));
     b.textContent =
       f === "all" ? t("ansAll", lang) : f === "missed" ? t("ansMissed", lang) : t("ansCorrect", lang);
     b.addEventListener("click", () => {
       filter = f;
       Array.from(subTabs.children).forEach((ch, idx) => {
-        (ch as HTMLElement).className =
-          (["all", "missed", "correct"][idx] === filter ? "btn-primary" : "btn-secondary") +
-          " btn-sm";
+        const chAct = (["all", "missed", "correct"][idx] === filter);
+        (ch as HTMLElement).className = `seg-btn is-sm${chAct ? " is-active" : ""}`;
+        (ch as HTMLElement).setAttribute("aria-pressed", String(chAct));
       });
       renderTable();
     });

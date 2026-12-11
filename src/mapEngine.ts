@@ -258,6 +258,7 @@ export function loadWorldAtlas(): Promise<boolean> {
   if (WORLD.loaded) return Promise.resolve(true);
   if (loadPromise) return loadPromise;
 
+  WORLD.failed = false;
   const { graticule, equator } = buildGraticule();
   WORLD.graticulePath = graticule;
   WORLD.equatorPath = equator;
@@ -293,6 +294,7 @@ export function loadWorldAtlas(): Promise<boolean> {
     }
     if (!topo || !topo.arcs || !topo.objects?.countries) {
       WORLD.failed = true;
+      loadPromise = null;
       return false;
     }
 

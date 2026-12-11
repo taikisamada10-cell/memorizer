@@ -149,18 +149,20 @@ export class AtlasController {
     controlsWrap.appendChild(this.suggestionsHost);
 
     const regRow = document.createElement("div");
-    regRow.className = "chip-row";
+    regRow.className = "seg-bar";
     const worldBtn = document.createElement("button");
     worldBtn.type = "button";
-    worldBtn.className = this.activeRegion === "world" ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+    worldBtn.className = `seg-btn is-sm${this.activeRegion === "world" ? " is-active" : ""}`;
+    worldBtn.setAttribute("aria-pressed", String(this.activeRegion === "world"));
     worldBtn.textContent = t("atlasAllWorld", lang);
     const regBtns: { key: RegionId | "world"; btn: HTMLButtonElement }[] = [
       { key: "world", btn: worldBtn },
     ];
     const updateRegBtns = () => {
       for (const item of regBtns) {
-        item.btn.className =
-          this.activeRegion === item.key ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+        const isAct = this.activeRegion === item.key;
+        item.btn.className = `seg-btn is-sm${isAct ? " is-active" : ""}`;
+        item.btn.setAttribute("aria-pressed", String(isAct));
       }
     };
     worldBtn.addEventListener("click", () => {
@@ -173,7 +175,9 @@ export class AtlasController {
     for (const reg of ALL_REGIONS) {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = this.activeRegion === reg ? "btn-primary btn-sm" : "btn-secondary btn-sm";
+      const isAct = this.activeRegion === reg;
+      b.className = `seg-btn is-sm${isAct ? " is-active" : ""}`;
+      b.setAttribute("aria-pressed", String(isAct));
       b.textContent = regionDisplayName(reg, lang);
       b.addEventListener("click", () => {
         this.activeRegion = reg;
