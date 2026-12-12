@@ -8,7 +8,7 @@ import {
   getActiveCountries,
   getLessonsForRegion,
 } from "./data/countries";
-import { getGdpLessonsForRegion, getGlobalGdpTier, getLessonPeersForId } from "./data/countryGdp";
+import { getGlobalGdpTier, getLessonPeersForId } from "./data/countryGdp";
 import { US_STATE_LESSONS } from "./data/usStates";
 import { applyLangToDom, countryDisplayName, guessCode, isCorrect, regionDisplayName, t } from "./i18n";
 import { MapView, WORLD, loadWorldAtlas } from "./mapEngine";
@@ -2284,12 +2284,7 @@ export class WorldQuizApp {
         hasNextLesson = true;
         nextLessonId = lessons[idx + 1].id;
       }
-      const prog = p.ctx.mode === "flag" ? getFlagLearnProgress() : getLearnProgress();
-      const subLessons = getLessonsForRegion(p.ctx.region, this.listMode);
-      const gdpLessons = getGdpLessonsForRegion(p.ctx.region, this.listMode);
-      regionQuizUnlocked =
-        subLessons.every((l) => prog.lessons[l.id]?.ok) ||
-        gdpLessons.every((l) => prog.lessons[l.id]?.ok);
+      regionQuizUnlocked = true;
     }
 
     if (p.ctx.kind === "region") {

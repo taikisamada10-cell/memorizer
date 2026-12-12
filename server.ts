@@ -76,6 +76,7 @@ interface DuelRoom {
   rounds: DuelRound[];
   roundStartedAt: number;
   roundDeadlineAt: number;
+  roundEndAt: number;
   countdownEndsAt: number;
   roundWinnerId: string | null;
   roundWinnerName: string | null;
@@ -84,6 +85,7 @@ interface DuelRoom {
   players: Map<string, PlayerState>;
   timer: ReturnType<typeof setTimeout> | null;
   createdAt: number;
+  updatedAt: number;
 }
 
 interface ClientSession {
@@ -303,9 +305,11 @@ function sanitizeRoomState(room: DuelRoom) {
     totalRounds: room.totalRounds,
     roundIdx: room.roundIdx,
     serverNow: now,
+    updatedAt: room.updatedAt,
     countdownEndsAt: room.countdownEndsAt,
     roundStartedAt: room.roundStartedAt,
     roundDeadlineAt: room.roundDeadlineAt,
+    roundEndAt: room.roundEndAt,
     roundWinnerId: room.roundWinnerId,
     roundWinnerName: room.roundWinnerName,
     roundWinnerMs: room.roundWinnerMs,
@@ -333,6 +337,7 @@ function sanitizeRoomState(room: DuelRoom) {
 }
 
 function broadcastRoomState(room: DuelRoom): void {
+  room.updatedAt = Math.max(room.updatedAt + 1, Date.now());
   const payload = { type: "room:state", room: sanitizeRoomState(room) };
   for (const p of room.players.values()) {
     if (p.connected) sendJson(p.ws, payload);
@@ -429,6 +434,7 @@ function startRound(room: DuelRoom): void {
   room.status = "playing";
   room.roundStartedAt = now;
   room.roundDeadlineAt = now + ROUND_LIMIT_MS;
+  room.roundEndAt = 0;
   room.roundWinnerId = null;
   room.roundWinnerName = null;
   room.roundWinnerMs = null;
@@ -446,6 +452,7 @@ function finishRoundTimeout(room: DuelRoom): void {
   if (room.status !== "playing") return;
   const round = room.rounds[room.roundIdx];
   room.status = "round_end";
+  room.roundEndAt = Date.now();
   room.roundWinnerId = null;
   room.roundWinnerName = null;
   room.roundWinnerMs = null;
@@ -540,6 +547,7 @@ function createRoomForSession(
     rounds: [],
     roundStartedAt: 0,
     roundDeadlineAt: 0,
+    roundEndAt: 0,
     countdownEndsAt: 0,
     roundWinnerId: null,
     roundWinnerName: null,
@@ -548,6 +556,7 @@ function createRoomForSession(
     players: new Map(),
     timer: null,
     createdAt: Date.now(),
+    updatedAt: Date.now(),
   };
 
   room.players.set(sess.playerId, {
@@ -680,6 +689,7 @@ function handleGuess(ws: WebSocket, sess: ClientSession, rawAnswer: unknown, raw
   clearRoomTimer(room);
   const reactionMs = Math.max(50, now - room.roundStartedAt);
   room.status = "round_end";
+  room.roundEndAt = now;
   room.roundWinnerId = player.id;
   room.roundWinnerName = player.name;
   room.roundWinnerMs = reactionMs;

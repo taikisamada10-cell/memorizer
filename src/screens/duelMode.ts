@@ -30,7 +30,7 @@ import {
   renderCharacterPortrait,
 } from "../avatarCharacter";
 import { getEffectiveCharacter } from "../cosmetics";
-import { MapView, WORLD } from "../mapEngine";
+import { MapView, WORLD, loadWorldAtlas } from "../mapEngine";
 import type { MascotGuide } from "../mascot";
 import { ALL_REGIONS, getActiveProfileMeta, getDuelStats, recordDuelMatch } from "../storage";
 import type { Lang, MapStyle, RegionId } from "../types";
@@ -108,8 +108,14 @@ export class DuelController {
 
   private pollTimer: number | null = null;
   private phaseBoundaryTimer: number | null = null;
+  private scheduledBoundaryKey: string | null = null;
   private pollInFlight = false;
+  private pendingImmediatePoll = false;
   private inRoomPollFailures = 0;
+  private roomSessionEpoch = 0;
+  private mutationSeq = 0;
+  private guessInFlight = false;
+  private cooldownClearTimer: number | null = null;
   private pageHideHandler: (() => void) | null = null;
 
   private room: DuelRoomState | null = null;
@@ -137,14 +143,21 @@ export class DuelController {
   private destroyed = false;
   private isActiveScreen = false;
 
-  // Live DOM refs preserved during an active round so typing input keeps focus
-  private renderedPlayKey: string | null = null;
+  // Live DOM refs preserved across polls so MapView, inputs, and selects stay stable
+  private renderedStageKey: string | null = null;
+  private renderedRoundKey: string | null = null;
+  private lastLobbySig: string | null = null;
+  private lastFinishedSig: string | null = null;
+  private openRoomsHost: HTMLDivElement | null = null;
   private scoreboardHost: HTMLDivElement | null = null;
+  private visualStageHost: HTMLDivElement | null = null;
+  private interactionHost: HTMLDivElement | null = null;
   private timerFillEl: HTMLDivElement | null = null;
   private timerSecEl: HTMLSpanElement | null = null;
   private countdownNumEl: HTMLDivElement | null = null;
   private feedbackEl: HTMLDivElement | null = null;
   private playInputEl: HTMLInputElement | null = null;
+  private lastClickedAnswerBtn: HTMLButtonElement | null = null;
 
   constructor(root: HTMLElement, cb: DuelCallbacks) {
     this.root = root;
@@ -216,9 +229,24 @@ export class DuelController {
       if (ok && this.isActiveScreen && !this.destroyed && this.room?.status === "playing") {
         const k = this.room.currentRound?.kind;
         if (k === "us" || k === "ac") {
-          this.renderedPlayKey = null;
+          this.renderedStageKey = null;
+          this.renderedRoundKey = null;
           this.render();
         }
+      }
+    });
+    loadWorldAtlas().then((ok) => {
+      if (
+        ok &&
+        this.isActiveScreen &&
+        !this.destroyed &&
+        !this.mapView &&
+        (this.room?.status === "playing" || this.room?.status === "round_end") &&
+        this.room.currentRound?.kind === "map"
+      ) {
+        this.renderedStageKey = null;
+        this.renderedRoundKey = null;
+        this.render();
       }
     });
     this.render();
@@ -236,6 +264,7 @@ export class DuelController {
 
   abortRun(): void {
     this.clearBoundaryTimer();
+    this.clearCooldownTimer();
     if (this.useCustomWs) {
       if (this.room) {
         this.send({ type: "leave_room" });
@@ -253,7 +282,10 @@ export class DuelController {
         }).catch(() => {});
       }
     }
-    this.renderedPlayKey = null;
+    this.renderedStageKey = null;
+    this.renderedRoundKey = null;
+    this.lastLobbySig = null;
+    this.lastFinishedSig = null;
     this.stopRaf();
     this.clearDriveKeys();
     this.destroyMap();
@@ -264,6 +296,7 @@ export class DuelController {
     this.isActiveScreen = false;
     this.stopHttpPolling();
     this.clearBoundaryTimer();
+    this.clearCooldownTimer();
     this.stopRaf();
     this.clearDriveKeys();
     this.destroyMap();
@@ -309,6 +342,14 @@ export class DuelController {
       window.clearTimeout(this.phaseBoundaryTimer);
       this.phaseBoundaryTimer = null;
     }
+    this.scheduledBoundaryKey = null;
+  }
+
+  private clearCooldownTimer(): void {
+    if (this.cooldownClearTimer !== null) {
+      window.clearTimeout(this.cooldownClearTimer);
+      this.cooldownClearTimer = null;
+    }
   }
 
   private stopHttpPolling(): void {
@@ -319,20 +360,31 @@ export class DuelController {
   }
 
   private clearHttpRoomState(): void {
+    this.roomSessionEpoch++;
+    this.mutationSeq++;
     this.clearBoundaryTimer();
+    this.clearCooldownTimer();
     this.inRoomPollFailures = 0;
+    this.guessInFlight = false;
+    this.pendingImmediatePoll = false;
     this.activeRoomCode = null;
     this.room = null;
-    this.renderedPlayKey = null;
+    this.renderedStageKey = null;
+    this.renderedRoundKey = null;
+    this.lastLobbySig = null;
+    this.lastFinishedSig = null;
     this.recordedMatchKey = null;
     this.feedbackMessage = null;
     this.cooldownUntil = 0;
     this.scoreboardHost = null;
+    this.visualStageHost = null;
+    this.interactionHost = null;
     this.timerFillEl = null;
     this.timerSecEl = null;
     this.countdownNumEl = null;
     this.feedbackEl = null;
     this.playInputEl = null;
+    this.lastClickedAnswerBtn = null;
   }
 
   private scheduleNextHttpPoll(): void {
@@ -355,8 +407,17 @@ export class DuelController {
   }
 
   private scheduleBoundaryPoll(room: DuelRoomState): void {
+    if (this.useCustomWs) {
+      this.clearBoundaryTimer();
+      return;
+    }
+
+    const boundaryKey = `${room.code}:${room.status}:${room.roundIdx}:${room.countdownEndsAt}:${room.roundDeadlineAt}:${room.roundEndAt}`;
+    if (this.scheduledBoundaryKey === boundaryKey && this.phaseBoundaryTimer !== null) {
+      return;
+    }
+
     this.clearBoundaryTimer();
-    if (this.useCustomWs) return;
 
     let delay: number | null = null;
     if (room.status === "countdown") {
@@ -364,35 +425,45 @@ export class DuelController {
     } else if (room.status === "playing") {
       delay = Math.max(20, room.roundDeadlineAt - this.getServerNow()) + 60;
     } else if (room.status === "round_end") {
-      delay = DUEL_ROUND_PAUSE_MS + 60;
+      delay =
+        room.roundEndAt > 0
+          ? Math.max(20, room.roundEndAt + DUEL_ROUND_PAUSE_MS - this.getServerNow()) + 60
+          : DUEL_ROUND_PAUSE_MS + 60;
     }
 
     if (delay !== null) {
+      this.scheduledBoundaryKey = boundaryKey;
       this.phaseBoundaryTimer = window.setTimeout(() => {
+        this.phaseBoundaryTimer = null;
+        this.scheduledBoundaryKey = null;
         if (!this.destroyed && this.activeRoomCode === room.code) {
-          void this.pollHttpState();
+          void this.pollHttpState(true);
         }
       }, delay);
     }
   }
 
-  private async pollHttpState(): Promise<void> {
+  private async pollHttpState(forceImmediate = false): Promise<void> {
     if (this.destroyed || this.useCustomWs) return;
     if (!this.isActiveScreen && !this.activeRoomCode) return;
     if (this.pollInFlight) {
-      this.scheduleNextHttpPoll();
+      if (forceImmediate) this.pendingImmediatePoll = true;
       return;
     }
 
     this.pollInFlight = true;
+    const requestedCode = this.activeRoomCode;
+    const epochAtStart = this.roomSessionEpoch;
+    const mutSeqAtStart = this.mutationSeq;
+
     try {
       const pid = this.myPlayerId || getOrCreateTabPlayerId();
       this.myPlayerId = pid;
 
-      if (this.activeRoomCode) {
+      if (requestedCode) {
         const qs = new URLSearchParams({
           action: "state",
-          code: this.activeRoomCode,
+          code: requestedCode,
           playerId: pid,
         });
         const resp = await fetch(`${this.duelApiBase}?${qs.toString()}`, {
@@ -406,7 +477,14 @@ export class DuelController {
           message?: string;
         };
 
-        if (this.destroyed) return;
+        if (
+          this.destroyed ||
+          this.activeRoomCode !== requestedCode ||
+          this.roomSessionEpoch !== epochAtStart ||
+          this.mutationSeq !== mutSeqAtStart
+        ) {
+          return;
+        }
 
         if (resp.status === 404 || data.code === "ROOM_NOT_FOUND") {
           this.clearHttpRoomState();
@@ -475,7 +553,9 @@ export class DuelController {
           }
         }
 
-        if (this.destroyed) return;
+        if (this.destroyed || this.activeRoomCode !== null || this.roomSessionEpoch !== epochAtStart) {
+          return;
+        }
 
         if (resolvedResp && resolvedResp.ok && resolvedData.ok) {
           const prevState = this.connState;
@@ -497,8 +577,16 @@ export class DuelController {
               name: this.nickname.trim() || "Explorer",
               avatar: this.getAvatar(),
             });
-          } else if (this.isActiveScreen && !this.room && (prevState !== "connected" || roomsChanged)) {
-            this.render();
+          } else if (this.isActiveScreen && !this.room) {
+            if (prevState !== "connected") {
+              this.render();
+            } else if (roomsChanged) {
+              if (this.openRoomsHost && this.openRoomsHost.isConnected) {
+                this.renderOpenRoomsList(this.openRoomsHost, this.cb.getLang());
+              } else {
+                this.render();
+              }
+            }
           }
         } else {
           this.connState = "offline";
@@ -514,8 +602,8 @@ export class DuelController {
         }
       }
     } catch {
-      if (!this.destroyed) {
-        if (!this.activeRoomCode) {
+      if (!this.destroyed && this.roomSessionEpoch === epochAtStart) {
+        if (!requestedCode) {
           this.connState = "offline";
           if (this.isActiveScreen) this.render();
         } else {
@@ -528,7 +616,15 @@ export class DuelController {
       }
     } finally {
       this.pollInFlight = false;
-      this.scheduleNextHttpPoll();
+      if (this.pendingImmediatePoll && !this.destroyed) {
+        this.pendingImmediatePoll = false;
+        this.stopHttpPolling();
+        this.pollTimer = window.setTimeout(() => {
+          void this.pollHttpState();
+        }, 30);
+      } else {
+        this.scheduleNextHttpPoll();
+      }
     }
   }
 
@@ -648,6 +744,34 @@ export class DuelController {
     return true;
   }
 
+  private applyWrongGuessFeedback(cooldownMs: number, lang: Lang): void {
+    this.cooldownUntil = Date.now() + cooldownMs;
+    this.feedbackMessage = t("duelWrongCooldown", lang);
+    this.refreshFeedbackUI();
+
+    if (this.playInputEl) {
+      this.playInputEl.classList.add("duel-shake");
+      window.setTimeout(() => this.playInputEl?.classList.remove("duel-shake"), 320);
+    }
+
+    const clickedBtn = this.lastClickedAnswerBtn;
+    if (clickedBtn && clickedBtn.isConnected) {
+      clickedBtn.classList.add("is-wrong", "duel-shake");
+      window.setTimeout(() => {
+        clickedBtn.classList.remove("is-wrong", "duel-shake");
+      }, Math.min(Math.max(cooldownMs, 350), 900));
+    }
+
+    this.clearCooldownTimer();
+    this.cooldownClearTimer = window.setTimeout(() => {
+      this.cooldownClearTimer = null;
+      if (!this.destroyed && Date.now() >= this.cooldownUntil - 20) {
+        this.feedbackMessage = null;
+        this.refreshFeedbackUI();
+      }
+    }, Math.max(cooldownMs, 400) + 40);
+  }
+
   private async handleHttpAction(msg: Record<string, unknown>): Promise<void> {
     const type = typeof msg.type === "string" ? msg.type : "";
     const lang = this.cb.getLang();
@@ -661,7 +785,7 @@ export class DuelController {
       if (code) {
         void this.postDuelApi({ action: "leave_room", playerId, code }).catch(() => {});
       }
-      void this.pollHttpState();
+      void this.pollHttpState(true);
       return;
     }
 
@@ -676,26 +800,30 @@ export class DuelController {
     }
 
     if (type === "guess") {
-      if (!this.activeRoomCode || this.room?.status !== "playing") return;
+      if (this.guessInFlight || !this.activeRoomCode || this.room?.status !== "playing") return;
+      const roomCode = this.activeRoomCode;
+      const epochAtStart = this.roomSessionEpoch;
+      this.guessInFlight = true;
+      this.mutationSeq++;
       try {
         const { status, data } = await this.postDuelApi({
           action: "guess",
           playerId,
-          code: this.activeRoomCode,
+          code: roomCode,
           answer: msg.answer,
           lang,
         });
-        if (this.destroyed) return;
+        if (
+          this.destroyed ||
+          this.activeRoomCode !== roomCode ||
+          this.roomSessionEpoch !== epochAtStart
+        ) {
+          return;
+        }
         if (status === 200) {
           if (data.matched === false && !data.roundEnded) {
             const cd = typeof data.cooldownMs === "number" ? data.cooldownMs : DUEL_WRONG_COOLDOWN_MS;
-            this.cooldownUntil = Date.now() + cd;
-            this.feedbackMessage = t("duelWrongCooldown", lang);
-            this.refreshFeedbackUI();
-            if (this.playInputEl) {
-              this.playInputEl.classList.add("duel-shake");
-              window.setTimeout(() => this.playInputEl?.classList.remove("duel-shake"), 320);
-            }
+            this.applyWrongGuessFeedback(cd, lang);
           }
           if (data.room && typeof data.room === "object") {
             const next = data.room as DuelRoomState;
@@ -705,6 +833,8 @@ export class DuelController {
         }
       } catch {
         // poll will reconcile state cleanly
+      } finally {
+        this.guessInFlight = false;
       }
       return;
     }
@@ -748,6 +878,10 @@ export class DuelController {
     }
 
     const lockUi = type !== "update_settings";
+    this.mutationSeq++;
+    const epochAtStart = this.roomSessionEpoch;
+    let snapshotApplied = false;
+
     if (lockUi) {
       this.busyAction = true;
       this.errorMessage = null;
@@ -756,15 +890,20 @@ export class DuelController {
 
     try {
       const { status, data } = await this.postDuelApi(payload);
-      if (this.destroyed) return;
+      if (this.destroyed || this.roomSessionEpoch !== epochAtStart) return;
       if (status >= 400 || data.ok === false) {
         this.errorMessage =
           typeof data.message === "string" ? data.message : "Action failed. Please try again.";
       } else if (data.room && typeof data.room === "object") {
         this.errorMessage = null;
         this.connState = "connected";
+        if (lockUi) this.busyAction = false;
         const next = data.room as DuelRoomState;
-        this.activeRoomCode = next.code;
+        if (this.activeRoomCode !== next.code) {
+          this.roomSessionEpoch++;
+          this.activeRoomCode = next.code;
+        }
+        snapshotApplied = true;
         this.applyRoomSnapshot(next);
         this.scheduleBoundaryPoll(next);
         this.scheduleNextHttpPoll();
@@ -775,11 +914,45 @@ export class DuelController {
       }
     } finally {
       if (lockUi) this.busyAction = false;
-      if (!this.destroyed && this.isActiveScreen) this.render();
+      if (!this.destroyed && this.isActiveScreen && !snapshotApplied) this.render();
     }
   }
 
+  private computeLobbySig(room: DuelRoomState): string {
+    return JSON.stringify({
+      c: room.code,
+      h: room.hostId,
+      pub: room.isPublic,
+      m: room.mode,
+      im: room.inputMode,
+      r: room.region,
+      tr: room.totalRounds,
+      err: this.errorMessage,
+      p: room.players.map((p) => [p.id, p.name, p.avatar, p.ready, p.connected]),
+    });
+  }
+
+  private computeFinishedSig(room: DuelRoomState): string {
+    return JSON.stringify({
+      c: room.code,
+      m: room.mode,
+      rh: room.roundHistory.length,
+      p: room.players.map((p) => [p.id, p.name, p.score, p.fastestMs, p.connected]),
+    });
+  }
+
   private applyRoomSnapshot(next: DuelRoomState): void {
+    // Reject out-of-order stale snapshots from an older server mutation
+    if (
+      this.room &&
+      this.room.code === next.code &&
+      typeof next.updatedAt === "number" &&
+      typeof this.room.updatedAt === "number" &&
+      next.updatedAt < this.room.updatedAt
+    ) {
+      return;
+    }
+
     const lang = this.cb.getLang();
     this.clockOffsetMs = next.serverNow - Date.now();
     const prevStatus = this.room?.status;
@@ -789,6 +962,9 @@ export class DuelController {
     if (prevStatus !== next.status || prevRoundIdx !== next.roundIdx) {
       this.feedbackMessage = null;
       this.cooldownUntil = 0;
+      this.guessInFlight = false;
+      this.lastClickedAnswerBtn = null;
+      this.clearCooldownTimer();
     }
 
     if (next.status === "finished") {
@@ -804,13 +980,56 @@ export class DuelController {
 
     if (!this.isActiveScreen) return;
 
-    const nextPlayKey = `${next.code}:${next.status}:${next.roundIdx}`;
-    if (
-      next.status === "playing" &&
-      this.renderedPlayKey === nextPlayKey &&
-      this.scoreboardHost
-    ) {
-      this.renderScoreboard(this.scoreboardHost, next, lang);
+    if (next.status === "countdown") {
+      const cdKey = `${next.code}:countdown`;
+      if (this.renderedStageKey === cdKey && this.countdownNumEl?.isConnected) {
+        return;
+      }
+      this.render();
+      return;
+    }
+
+    if (next.status === "playing" || next.status === "round_end") {
+      const nextStageKey = `${next.code}:${next.status}:${next.roundIdx}`;
+      const nextRoundKey = `${next.code}:${next.roundIdx}`;
+
+      // Same stage and round already mounted: only refresh the live scoreboard
+      if (this.renderedStageKey === nextStageKey && this.scoreboardHost?.isConnected) {
+        this.renderScoreboard(this.scoreboardHost, next, lang);
+        return;
+      }
+
+      // Seamless in-place transition from playing -> round_end on the SAME round.
+      // Preserves the live MapView so the World Map never resets or loops zoom animations!
+      if (
+        next.status === "round_end" &&
+        this.renderedRoundKey === nextRoundKey &&
+        this.scoreboardHost?.isConnected &&
+        this.interactionHost?.isConnected
+      ) {
+        this.transitionPlayStageToRoundEnd(next, lang);
+        return;
+      }
+
+      this.render();
+      return;
+    }
+
+    if (next.status === "lobby") {
+      const sig = this.computeLobbySig(next);
+      if (this.renderedStageKey === `${next.code}:lobby` && this.lastLobbySig === sig) {
+        return;
+      }
+      this.render();
+      return;
+    }
+
+    if (next.status === "finished") {
+      const sig = this.computeFinishedSig(next);
+      if (this.renderedStageKey === `${next.code}:finished` && this.lastFinishedSig === sig) {
+        return;
+      }
+      this.render();
       return;
     }
 
@@ -824,16 +1043,24 @@ export class DuelController {
     if (type === "session:welcome") {
       this.myPlayerId = typeof msg.playerId === "string" ? msg.playerId : null;
       this.room = null;
-      this.renderedPlayKey = null;
+      this.renderedStageKey = null;
+      this.renderedRoundKey = null;
+      this.lastLobbySig = null;
+      this.lastFinishedSig = null;
       this.recordedMatchKey = null;
       this.feedbackMessage = null;
       this.cooldownUntil = 0;
+      this.guessInFlight = false;
+      this.clearCooldownTimer();
       this.scoreboardHost = null;
+      this.visualStageHost = null;
+      this.interactionHost = null;
       this.timerFillEl = null;
       this.timerSecEl = null;
       this.countdownNumEl = null;
       this.feedbackEl = null;
       this.playInputEl = null;
+      this.lastClickedAnswerBtn = null;
       this.stopRaf();
       this.clearDriveKeys();
       this.destroyMap();
@@ -855,7 +1082,13 @@ export class DuelController {
       if (Array.isArray(msg.rooms)) {
         this.openRooms = msg.rooms as OpenRoomSummary[];
       }
-      if (this.isActiveScreen && !this.room) this.render();
+      if (this.isActiveScreen && !this.room) {
+        if (this.openRoomsHost && this.openRoomsHost.isConnected) {
+          this.renderOpenRoomsList(this.openRoomsHost, lang);
+        } else {
+          this.render();
+        }
+      }
       return;
     }
 
@@ -868,14 +1101,8 @@ export class DuelController {
     if (type === "duel:guess_feedback") {
       const ok = Boolean(msg.ok);
       if (!ok) {
-        const cd = typeof msg.cooldownMs === "number" ? msg.cooldownMs : 650;
-        this.cooldownUntil = Date.now() + cd;
-        this.feedbackMessage = t("duelWrongCooldown", lang);
-        this.refreshFeedbackUI();
-        if (this.playInputEl) {
-          this.playInputEl.classList.add("duel-shake");
-          window.setTimeout(() => this.playInputEl?.classList.remove("duel-shake"), 320);
-        }
+        const cd = typeof msg.cooldownMs === "number" ? msg.cooldownMs : DUEL_WRONG_COOLDOWN_MS;
+        this.applyWrongGuessFeedback(cd, lang);
       }
       return;
     }
@@ -907,9 +1134,22 @@ export class DuelController {
     const lang = this.cb.getLang();
     this.stopRaf();
     this.clearDriveKeys();
+    this.openRoomsHost = null;
+    this.scoreboardHost = null;
+    this.visualStageHost = null;
+    this.interactionHost = null;
+    this.countdownNumEl = null;
+    this.timerFillEl = null;
+    this.timerSecEl = null;
+    this.feedbackEl = null;
+    this.playInputEl = null;
+    this.lastClickedAnswerBtn = null;
 
     if (!this.room) {
-      this.renderedPlayKey = null;
+      this.renderedStageKey = "hub";
+      this.renderedRoundKey = null;
+      this.lastLobbySig = null;
+      this.lastFinishedSig = null;
       this.destroyMap();
       this.renderArenaHub(lang);
       return;
@@ -917,22 +1157,33 @@ export class DuelController {
 
     const r = this.room;
     if (r.status === "lobby") {
-      this.renderedPlayKey = null;
+      this.renderedStageKey = `${r.code}:lobby`;
+      this.renderedRoundKey = null;
+      this.lastLobbySig = this.computeLobbySig(r);
+      this.lastFinishedSig = null;
       this.destroyMap();
       this.renderRoomLobby(r, lang);
       return;
     }
     if (r.status === "countdown") {
-      this.renderedPlayKey = null;
+      this.renderedStageKey = `${r.code}:countdown`;
+      this.renderedRoundKey = null;
+      this.lastLobbySig = null;
+      this.lastFinishedSig = null;
       this.destroyMap();
       this.renderCountdown(r, lang);
       return;
     }
     if (r.status === "playing" || r.status === "round_end") {
+      this.lastLobbySig = null;
+      this.lastFinishedSig = null;
       this.renderPlayStage(r, lang);
       return;
     }
-    this.renderedPlayKey = null;
+    this.renderedStageKey = `${r.code}:finished`;
+    this.renderedRoundKey = null;
+    this.lastLobbySig = null;
+    this.lastFinishedSig = this.computeFinishedSig(r);
     this.destroyMap();
     this.renderFinished(r, lang);
   }
@@ -1225,48 +1476,10 @@ export class DuelController {
     openH.textContent = t("duelOpenRoomsTitle", lang);
     jTop.appendChild(openH);
 
-    if (this.openRooms.length === 0) {
-      const emptyMsg = document.createElement("p");
-      emptyMsg.className = "text-xs text-[var(--muted)] m-0";
-      emptyMsg.textContent = t("duelNoOpenRooms", lang);
-      jTop.appendChild(emptyMsg);
-    } else {
-      const list = document.createElement("div");
-      list.className = "space-y-2";
-      for (const rm of this.openRooms) {
-        const row = document.createElement("div");
-        row.className =
-          "flex items-center justify-between gap-2 rounded-xl px-3 py-2 bg-white/60 border border-white/85";
-        const info = document.createElement("div");
-        info.className = "min-w-0";
-        const topLine = document.createElement("div");
-        topLine.className = "text-sm font-bold truncate";
-        topLine.textContent = `${rm.hostName} · ${rm.code}`;
-        const subLine = document.createElement("div");
-        subLine.className = "text-xs text-[var(--muted)]";
-        const modeTxt = t(modeI18nKey(rm.mode), lang);
-        const inpTxt = rm.inputMode === "mc" ? t("duelInputMc", lang) : t("duelInputType", lang);
-        subLine.textContent = `${modeTxt} · ${inpTxt} · ${rm.totalRounds} · ${rm.playerCount}/6`;
-        info.append(topLine, subLine);
-
-        const jb = document.createElement("button");
-        jb.type = "button";
-        jb.className = "btn-secondary btn-sm shrink-0";
-        jb.disabled = !isConnected;
-        jb.textContent = t("duelJoinOpenBtn", lang);
-        jb.addEventListener("click", () => {
-          this.send({
-            type: "join_room",
-            code: rm.code,
-            name: this.nickname.trim() || "Explorer",
-            avatar: this.getAvatar(),
-          });
-        });
-        row.append(info, jb);
-        list.appendChild(row);
-      }
-      jTop.appendChild(list);
-    }
+    const openHost = document.createElement("div");
+    this.openRoomsHost = openHost;
+    this.renderOpenRoomsList(openHost, lang);
+    jTop.appendChild(openHost);
 
     joinCard.appendChild(jTop);
     grid.appendChild(joinCard);
@@ -1295,6 +1508,53 @@ export class DuelController {
       tiles.appendChild(tile);
     }
     this.root.appendChild(tiles);
+  }
+
+  private renderOpenRoomsList(host: HTMLElement, lang: Lang): void {
+    host.replaceChildren();
+    const isConnected = this.connState === "connected" && !this.busyAction;
+    if (this.openRooms.length === 0) {
+      const emptyMsg = document.createElement("p");
+      emptyMsg.className = "text-xs text-[var(--muted)] m-0";
+      emptyMsg.textContent = t("duelNoOpenRooms", lang);
+      host.appendChild(emptyMsg);
+      return;
+    }
+    const list = document.createElement("div");
+    list.className = "space-y-2";
+    for (const rm of this.openRooms) {
+      const row = document.createElement("div");
+      row.className =
+        "flex items-center justify-between gap-2 rounded-xl px-3 py-2 bg-white/60 border border-white/85";
+      const info = document.createElement("div");
+      info.className = "min-w-0";
+      const topLine = document.createElement("div");
+      topLine.className = "text-sm font-bold truncate";
+      topLine.textContent = `${rm.hostName} · ${rm.code}`;
+      const subLine = document.createElement("div");
+      subLine.className = "text-xs text-[var(--muted)]";
+      const modeTxt = t(modeI18nKey(rm.mode), lang);
+      const inpTxt = rm.inputMode === "mc" ? t("duelInputMc", lang) : t("duelInputType", lang);
+      subLine.textContent = `${modeTxt} · ${inpTxt} · ${rm.totalRounds} · ${rm.playerCount}/6`;
+      info.append(topLine, subLine);
+
+      const jb = document.createElement("button");
+      jb.type = "button";
+      jb.className = "btn-secondary btn-sm shrink-0";
+      jb.disabled = !isConnected;
+      jb.textContent = t("duelJoinOpenBtn", lang);
+      jb.addEventListener("click", () => {
+        this.send({
+          type: "join_room",
+          code: rm.code,
+          name: this.nickname.trim() || "Explorer",
+          avatar: this.getAvatar(),
+        });
+      });
+      row.append(info, jb);
+      list.appendChild(row);
+    }
+    host.appendChild(list);
   }
 
   private renderRoomLobby(room: DuelRoomState, lang: Lang): void {
@@ -1569,7 +1829,7 @@ export class DuelController {
         isWinner
           ? "bg-[#2f6633]/15 border-[#2f6633]/50"
           : "bg-white/65 border-white/85"
-      }`;
+      }${p.connected ? "" : " opacity-60"}`;
       const left = document.createElement("div");
       left.className = "min-w-0";
       const nm = document.createElement("div");
@@ -1679,13 +1939,175 @@ export class DuelController {
     return countryDisplayName(oc, lang);
   }
 
+  private renderVisualStage(
+    host: HTMLElement,
+    room: DuelRoomState,
+    lang: Lang,
+    animateMap: boolean | "direct"
+  ): void {
+    const round = room.currentRound;
+    this.destroyMap();
+    host.replaceChildren();
+    if (!round) return;
+
+    if (round.kind === "us") {
+      const st = US_STATE_BY_ID[round.code.toUpperCase()];
+      const box = document.createElement("div");
+      box.className = "mb-4";
+      if (st) {
+        box.appendChild(
+          buildAreaCodeMapSlot(new Set([st.id]), true, {
+            lang,
+            hideLabelsInQuiz: room.status === "playing",
+            hideTerritories: true,
+          })
+        );
+      }
+      host.appendChild(box);
+      return;
+    }
+
+    if (round.kind === "ac") {
+      const stage = document.createElement("div");
+      stage.className = "flag-stage flex-col gap-3 mb-4";
+      const bigCode = document.createElement("div");
+      bigCode.className = "score-hero font-mono tracking-wider";
+      bigCode.textContent = round.code;
+      stage.appendChild(bigCode);
+      if (room.status === "round_end") {
+        const st = AC_CODE_TO_STATE[round.code];
+        if (st) {
+          stage.appendChild(
+            buildAreaCodeMapSlot(new Set([st.id]), true, {
+              lang,
+              mini: true,
+            })
+          );
+        }
+      }
+      host.appendChild(stage);
+      return;
+    }
+
+    const country = COUNTRY_BY_CODE[round.code];
+    if (!country) return;
+
+    const showMap =
+      round.kind === "map" && WORLD.loaded && Boolean(WORLD.shapes[country.code]);
+    if (showMap) {
+      const mapBox = document.createElement("div");
+      mapBox.className = "mb-4";
+      host.appendChild(mapBox);
+      this.mapView = new MapView({
+        container: mapBox,
+        style: this.cb.getMapStyle(),
+        onStyleChange: (s) => this.cb.setMapStyle(s),
+        onSatFail: () => this.cb.mascot.say("satFail"),
+      });
+      this.mapView.show(country.code, animateMap);
+    } else if (round.kind === "tld") {
+      const facts = COUNTRY_FACTS[country.code];
+      const stage = document.createElement("div");
+      stage.className = "flag-stage flex-col gap-3 mb-4";
+      const tldHero = document.createElement("div");
+      tldHero.className = "score-hero font-mono";
+      tldHero.textContent = facts?.tld || `.${country.code}`;
+      stage.appendChild(tldHero);
+      if (room.status === "round_end") {
+        stage.appendChild(renderFlagImgOrEmoji(country.code, country.name, "flag-thumb"));
+      }
+      host.appendChild(stage);
+    } else if (round.kind === "flag" || round.kind === "map") {
+      const stage = document.createElement("div");
+      stage.className = "flag-stage mb-4";
+      stage.appendChild(renderFlagImgOrEmoji(country.code, country.name, "flag-img-lg"));
+      host.appendChild(stage);
+    } else {
+      // cap, curr, dial, lang, drive, sub: show Flag + Country name card
+      const stage = document.createElement("div");
+      stage.className = "flag-stage flex-col gap-2.5 mb-4 text-center";
+      stage.appendChild(renderFlagImgOrEmoji(country.code, country.name, "flag-img-lg"));
+      const cTitle = document.createElement("div");
+      cTitle.className = "text-xl font-bold";
+      cTitle.style.fontFamily = "var(--font-disp)";
+      cTitle.textContent = countryDisplayName(country, lang);
+      stage.appendChild(cTitle);
+      host.appendChild(stage);
+    }
+  }
+
+  private buildRoundEndBanner(room: DuelRoomState, lang: Lang): HTMLElement {
+    const round = room.currentRound!;
+    const answerTxt = getRoundAnswerDisplay(round.kind, round.code, lang);
+    const banner = document.createElement("div");
+    const wonByMe = room.roundWinnerId === this.myPlayerId;
+    banner.className = `rounded-2xl px-4 py-3 mb-4 flex flex-wrap items-center justify-between gap-3 border ${
+      room.roundWinnerId
+        ? wonByMe
+          ? "bg-[rgba(31,87,36,0.15)] border-[rgba(31,87,36,0.4)] text-[#1b441f]"
+          : "bg-[rgba(181,123,20,0.15)] border-[rgba(181,123,20,0.4)] text-[#5e3b07]"
+        : "bg-[rgba(166,52,38,0.12)] border-[rgba(143,36,25,0.35)] text-[#7d1d14]"
+    }`;
+    const leftB = document.createElement("div");
+    leftB.className = "flex items-center gap-3 font-bold text-sm";
+    const c = COUNTRY_BY_CODE[round.code];
+    if (c && round.kind !== "us" && round.kind !== "ac") {
+      leftB.appendChild(renderFlagImgOrEmoji(c.code, c.name, "flag-thumb"));
+    }
+    const txtSpan = document.createElement("span");
+    if (room.roundWinnerId && room.roundWinnerMs !== null) {
+      const sec = (room.roundWinnerMs / 1000).toFixed(2);
+      txtSpan.textContent = wonByMe
+        ? t("duelRoundWonYou", lang, { answer: answerTxt, sec })
+        : t("duelRoundWonOther", lang, {
+            winner: room.roundWinnerName || "?",
+            answer: answerTxt,
+            sec,
+          });
+    } else {
+      txtSpan.textContent = t("duelRoundTimeout", lang, { answer: answerTxt });
+    }
+    leftB.appendChild(txtSpan);
+    banner.appendChild(leftB);
+    return banner;
+  }
+
+  private transitionPlayStageToRoundEnd(room: DuelRoomState, lang: Lang): void {
+    this.renderedStageKey = `${room.code}:round_end:${room.roundIdx}`;
+    this.stopRaf();
+    this.clearDriveKeys();
+    this.playInputEl = null;
+    this.feedbackEl = null;
+    this.lastClickedAnswerBtn = null;
+
+    if (this.timerFillEl) this.timerFillEl.style.width = "0%";
+    if (this.timerSecEl) this.timerSecEl.textContent = "";
+    if (this.scoreboardHost) {
+      this.renderScoreboard(this.scoreboardHost, room, lang);
+    }
+
+    const round = room.currentRound;
+    if (round && this.visualStageHost) {
+      // For map rounds, keep the already-mounted MapView intact so it never re-zooms!
+      // For us / ac / tld rounds, refresh the visual stage to reveal the state label / mini map / flag.
+      if (round.kind === "us" || round.kind === "ac" || round.kind === "tld") {
+        this.renderVisualStage(this.visualStageHost, room, lang, false);
+      }
+    }
+
+    if (this.interactionHost && round) {
+      this.interactionHost.replaceChildren(this.buildRoundEndBanner(room, lang));
+    }
+  }
+
   private renderPlayStage(room: DuelRoomState, lang: Lang): void {
-    const playKey = `${room.code}:${room.status}:${room.roundIdx}`;
-    this.renderedPlayKey = playKey;
+    this.renderedStageKey = `${room.code}:${room.status}:${room.roundIdx}`;
+    this.renderedRoundKey = `${room.code}:${room.roundIdx}`;
     this.destroyMap();
     this.clearDriveKeys();
     this.root.replaceChildren();
     this.playInputEl = null;
+    this.lastClickedAnswerBtn = null;
 
     // Scoreboard strip
     const sb = document.createElement("div");
@@ -1734,123 +2156,20 @@ export class DuelController {
       promptH.textContent = this.getRoundPromptText(round.kind, round.code, lang);
       this.root.appendChild(promptH);
 
-      // Visual Stage per round category
-      if (round.kind === "us") {
-        const st = US_STATE_BY_ID[round.code.toUpperCase()];
-        const box = document.createElement("div");
-        box.className = "mb-4";
-        if (st) {
-          box.appendChild(
-            buildAreaCodeMapSlot(new Set([st.id]), true, {
-              lang,
-              hideLabelsInQuiz: room.status === "playing",
-              hideTerritories: true,
-            })
-          );
-        }
-        this.root.appendChild(box);
-      } else if (round.kind === "ac") {
-        const stage = document.createElement("div");
-        stage.className = "flag-stage flex-col gap-3 mb-4";
-        const bigCode = document.createElement("div");
-        bigCode.className = "score-hero font-mono tracking-wider";
-        bigCode.textContent = round.code;
-        stage.appendChild(bigCode);
-        if (room.status === "round_end") {
-          const st = AC_CODE_TO_STATE[round.code];
-          if (st) {
-            stage.appendChild(
-              buildAreaCodeMapSlot(new Set([st.id]), true, {
-                lang,
-                mini: true,
-              })
-            );
-          }
-        }
-        this.root.appendChild(stage);
-      } else {
-        const country = COUNTRY_BY_CODE[round.code];
-        if (country) {
-          const showMap =
-            round.kind === "map" && WORLD.loaded && Boolean(WORLD.shapes[country.code]);
-          if (showMap) {
-            const mapBox = document.createElement("div");
-            mapBox.className = "mb-4";
-            this.root.appendChild(mapBox);
-            this.mapView = new MapView({
-              container: mapBox,
-              style: this.cb.getMapStyle(),
-              onStyleChange: (s) => this.cb.setMapStyle(s),
-              onSatFail: () => this.cb.mascot.say("satFail"),
-            });
-            this.mapView.show(country.code, "direct");
-          } else if (round.kind === "tld") {
-            const facts = COUNTRY_FACTS[country.code];
-            const stage = document.createElement("div");
-            stage.className = "flag-stage flex-col gap-3 mb-4";
-            const tldHero = document.createElement("div");
-            tldHero.className = "score-hero font-mono";
-            tldHero.textContent = facts?.tld || `.${country.code}`;
-            stage.appendChild(tldHero);
-            if (room.status === "round_end") {
-              stage.appendChild(renderFlagImgOrEmoji(country.code, country.name, "flag-thumb"));
-            }
-            this.root.appendChild(stage);
-          } else if (round.kind === "flag" || round.kind === "map") {
-            const stage = document.createElement("div");
-            stage.className = "flag-stage mb-4";
-            stage.appendChild(renderFlagImgOrEmoji(country.code, country.name, "flag-img-lg"));
-            this.root.appendChild(stage);
-          } else {
-            // cap, curr, dial, lang, drive, sub: show Flag + Country name card
-            const stage = document.createElement("div");
-            stage.className = "flag-stage flex-col gap-2.5 mb-4 text-center";
-            stage.appendChild(renderFlagImgOrEmoji(country.code, country.name, "flag-img-lg"));
-            const cTitle = document.createElement("div");
-            cTitle.className = "text-xl font-bold";
-            cTitle.style.fontFamily = "var(--font-disp)";
-            cTitle.textContent = countryDisplayName(country, lang);
-            stage.appendChild(cTitle);
-            this.root.appendChild(stage);
-          }
-        }
-      }
+      const visualHost = document.createElement("div");
+      this.visualStageHost = visualHost;
+      this.root.appendChild(visualHost);
+      // Animate zoom only when entering an active playing round; snap directly if joining mid-round_end
+      this.renderVisualStage(visualHost, room, lang, room.status === "playing" ? "direct" : false);
     }
 
-    // Round End Result Banner
+    const interHost = document.createElement("div");
+    this.interactionHost = interHost;
+    this.root.appendChild(interHost);
+
+    // Round End Result Banner OR Active Answer Controls
     if (room.status === "round_end" && round) {
-      const answerTxt = getRoundAnswerDisplay(round.kind, round.code, lang);
-      const banner = document.createElement("div");
-      const wonByMe = room.roundWinnerId === this.myPlayerId;
-      banner.className = `rounded-2xl px-4 py-3 mb-4 flex flex-wrap items-center justify-between gap-3 border ${
-        room.roundWinnerId
-          ? wonByMe
-            ? "bg-[rgba(31,87,36,0.15)] border-[rgba(31,87,36,0.4)] text-[#1b441f]"
-            : "bg-[rgba(181,123,20,0.15)] border-[rgba(181,123,20,0.4)] text-[#5e3b07]"
-          : "bg-[rgba(166,52,38,0.12)] border-[rgba(143,36,25,0.35)] text-[#7d1d14]"
-      }`;
-      const leftB = document.createElement("div");
-      leftB.className = "flex items-center gap-3 font-bold text-sm";
-      const c = COUNTRY_BY_CODE[round.code];
-      if (c && round.kind !== "us" && round.kind !== "ac") {
-        leftB.appendChild(renderFlagImgOrEmoji(c.code, c.name, "flag-thumb"));
-      }
-      const txtSpan = document.createElement("span");
-      if (room.roundWinnerId && room.roundWinnerMs !== null) {
-        const sec = (room.roundWinnerMs / 1000).toFixed(2);
-        txtSpan.textContent = wonByMe
-          ? t("duelRoundWonYou", lang, { answer: answerTxt, sec })
-          : t("duelRoundWonOther", lang, {
-              winner: room.roundWinnerName || "?",
-              answer: answerTxt,
-              sec,
-            });
-      } else {
-        txtSpan.textContent = t("duelRoundTimeout", lang, { answer: answerTxt });
-      }
-      leftB.appendChild(txtSpan);
-      banner.appendChild(leftB);
-      this.root.appendChild(banner);
+      interHost.appendChild(this.buildRoundEndBanner(room, lang));
     } else if (room.status === "playing" && round) {
       const fb = document.createElement("div");
       fb.className =
@@ -1858,13 +2177,16 @@ export class DuelController {
       fb.style.display = "none";
       this.feedbackEl = fb;
       this.refreshFeedbackUI();
-      this.root.appendChild(fb);
+      interHost.appendChild(fb);
 
       if (round.kind === "drive") {
         const dGrid = document.createElement("div");
         dGrid.className = "grid-2 mb-4";
-        const sendDrive = (side: "L" | "R") => {
-          if (Date.now() < this.cooldownUntil || this.room?.status !== "playing") return;
+        const sendDrive = (side: "L" | "R", btnEl: HTMLButtonElement) => {
+          if (this.guessInFlight || Date.now() < this.cooldownUntil || this.room?.status !== "playing") {
+            return;
+          }
+          this.lastClickedAnswerBtn = btnEl;
           this.send({ type: "guess", answer: side, lang });
         };
         const leftBtn = document.createElement("button");
@@ -1877,7 +2199,7 @@ export class DuelController {
         lBody.className = "answer-body";
         lBody.textContent = `← ${t("driveLeft", lang)}`;
         leftBtn.append(lKey, lBody);
-        leftBtn.addEventListener("click", () => sendDrive("L"));
+        leftBtn.addEventListener("click", () => sendDrive("L", leftBtn));
 
         const rightBtn = document.createElement("button");
         rightBtn.type = "button";
@@ -1889,16 +2211,16 @@ export class DuelController {
         rBody.className = "answer-body";
         rBody.textContent = `${t("driveRight", lang)} →`;
         rightBtn.append(rKey, rBody);
-        rightBtn.addEventListener("click", () => sendDrive("R"));
+        rightBtn.addEventListener("click", () => sendDrive("R", rightBtn));
 
         dGrid.append(leftBtn, rightBtn);
-        this.root.appendChild(dGrid);
+        interHost.appendChild(dGrid);
 
         this.driveKeyListener = (e: KeyboardEvent) => {
           if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
           if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-          if (e.key === "l" || e.key === "L" || e.key === "ArrowLeft") sendDrive("L");
-          else if (e.key === "r" || e.key === "R" || e.key === "ArrowRight") sendDrive("R");
+          if (e.key === "l" || e.key === "L" || e.key === "ArrowLeft") sendDrive("L", leftBtn);
+          else if (e.key === "r" || e.key === "R" || e.key === "ArrowRight") sendDrive("R", rightBtn);
         };
         window.addEventListener("keydown", this.driveKeyListener);
       } else if (room.inputMode === "mc" && round.options.length > 0) {
@@ -1916,12 +2238,15 @@ export class DuelController {
           lbl.textContent = this.renderMcOptionLabel(round.kind, optCode, lang);
           b.append(kSpan, lbl);
           b.addEventListener("click", () => {
-            if (Date.now() < this.cooldownUntil || this.room?.status !== "playing") return;
+            if (this.guessInFlight || Date.now() < this.cooldownUntil || this.room?.status !== "playing") {
+              return;
+            }
+            this.lastClickedAnswerBtn = b;
             this.send({ type: "guess", answer: optCode, lang });
           });
           mcGrid.appendChild(b);
         });
-        this.root.appendChild(mcGrid);
+        interHost.appendChild(mcGrid);
       } else {
         const inputRow = document.createElement("div");
         inputRow.className = "flex gap-2 mb-4";
@@ -1934,7 +2259,10 @@ export class DuelController {
 
         const submitGuess = () => {
           const val = inp.value.trim();
-          if (!val || Date.now() < this.cooldownUntil || this.room?.status !== "playing") return;
+          if (!val || this.guessInFlight || Date.now() < this.cooldownUntil || this.room?.status !== "playing") {
+            return;
+          }
+          this.lastClickedAnswerBtn = null;
           this.send({ type: "guess", answer: val, lang });
         };
 
@@ -1959,7 +2287,7 @@ export class DuelController {
         subBtn.addEventListener("click", submitGuess);
 
         inputRow.append(inp, subBtn);
-        this.root.appendChild(inputRow);
+        interHost.appendChild(inputRow);
         requestAnimationFrame(() => inp.focus());
       }
 

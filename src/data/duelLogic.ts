@@ -69,9 +69,11 @@ export interface DuelRoomState {
   totalRounds: number;
   roundIdx: number;
   serverNow: number;
+  updatedAt: number;
   countdownEndsAt: number;
   roundStartedAt: number;
   roundDeadlineAt: number;
+  roundEndAt: number;
   roundWinnerId: string | null;
   roundWinnerName: string | null;
   roundWinnerMs: number | null;

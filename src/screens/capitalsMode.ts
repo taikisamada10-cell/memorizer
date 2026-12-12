@@ -323,9 +323,6 @@ export class CapitalsController {
     });
     this.root.appendChild(grid);
 
-    const allPassed =
-      subLessons.every((l) => prog.lessons[l.id]?.passed) ||
-      gdpLessons.every((l) => prog.lessons[l.id]?.passed);
     const regCountries = getActiveCountries(mode).filter((c) => c.region === this.region);
     const regProg = prog.regions[this.region];
     const rqBox = document.createElement("div");
@@ -335,20 +332,14 @@ export class CapitalsController {
     rqBox.appendChild(rqh);
     const p = document.createElement("p");
     p.className = "text-sm text-[var(--muted)] mt-0 mb-3";
-    p.textContent = allPassed
-      ? t("learnRegionUnlocked", lang, {
-          n: regCountries.length,
-          region: regionDisplayName(this.region, lang),
-        })
-      : t("learnRegionLocked", lang, {
-          n: lessons.length,
-          region: regionDisplayName(this.region, lang),
-        });
+    p.textContent = t("learnRegionUnlocked", lang, {
+      n: regCountries.length,
+      region: regionDisplayName(this.region, lang),
+    });
     rqBox.appendChild(p);
     const go = document.createElement("button");
     go.type = "button";
     go.className = "btn-primary";
-    go.disabled = !allPassed;
     go.textContent = t("learnStartRegionQuiz", lang);
     go.addEventListener("click", () => {
       this.startRun(regCountries, "c2c", "type", {

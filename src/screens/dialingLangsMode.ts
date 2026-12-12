@@ -416,9 +416,6 @@ export class DialLangController {
     });
     this.root.appendChild(grid);
 
-    const allPassed =
-      subLessons.every((l) => prog.lessons[`${this.courseTopic}:${l.id}`]?.passed) ||
-      gdpLessons.every((l) => prog.lessons[`${this.courseTopic}:${l.id}`]?.passed);
     const regCountries = getActiveCountries(mode).filter((c) => c.region === this.region);
     const regKey = `${this.courseTopic}:${this.region}`;
     const regProg = prog.regions[regKey];
@@ -429,20 +426,14 @@ export class DialLangController {
     rqBox.appendChild(rqh);
     const p = document.createElement("p");
     p.className = "text-sm text-[var(--muted)] mt-0 mb-3";
-    p.textContent = allPassed
-      ? t("learnRegionUnlocked", lang, {
-          n: regCountries.length,
-          region: regionDisplayName(this.region, lang),
-        })
-      : t("learnRegionLocked", lang, {
-          n: lessons.length,
-          region: regionDisplayName(this.region, lang),
-        });
+    p.textContent = t("learnRegionUnlocked", lang, {
+      n: regCountries.length,
+      region: regionDisplayName(this.region, lang),
+    });
     rqBox.appendChild(p);
     const go = document.createElement("button");
     go.type = "button";
     go.className = "btn-primary";
-    go.disabled = !allPassed;
     go.textContent = t("learnStartRegionQuiz", lang);
     go.addEventListener("click", () => {
       this.startRun(regCountries, this.courseTopic, "mc", {

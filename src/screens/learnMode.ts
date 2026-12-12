@@ -3090,9 +3090,6 @@ export class LearnController {
     });
     this.root.appendChild(grid);
 
-    const allLessonsMastered =
-      subLessons.every((l) => prog.lessons[l.id]?.ok) ||
-      gdpLessons.every((l) => prog.lessons[l.id]?.ok);
     const regProg = prog.regions[this.currentRegion];
     const rqCard = document.createElement("div");
     rqCard.className = "glass-panel mb-4";
@@ -3101,44 +3098,36 @@ export class LearnController {
     rqCard.appendChild(rqTitle);
     const rqDesc = document.createElement("p");
     rqDesc.className = "text-sm text-[var(--muted)] mt-0 mb-3";
-    rqDesc.textContent = allLessonsMastered
-      ? t("learnRegionUnlocked", lang, {
-          n: regCountries.length,
-          region: regionDisplayName(this.currentRegion, lang),
-        })
-      : t("learnRegionLocked", lang, {
-          n: lessons.length,
-          region: regionDisplayName(this.currentRegion, lang),
-        });
+    rqDesc.textContent = t("learnRegionUnlocked", lang, {
+      n: regCountries.length,
+      region: regionDisplayName(this.currentRegion, lang),
+    });
     rqCard.appendChild(rqDesc);
-    if (allLessonsMastered) {
-      const rqFmtRow = document.createElement("div");
-      rqFmtRow.className = "chip-row mb-3";
-      const opts = isFlag ? (["type", "mc"] as const) : (["type", "mc", "click"] as const);
-      opts.forEach((fmt) => {
-        const lbl = document.createElement("label");
-        lbl.className = "choice-chip";
-        const inp = document.createElement("input");
-        inp.type = "radio";
-        inp.name = isFlag ? "learnFlagRegFmt" : "learnMapRegFmt";
-        inp.checked = (isFlag ? this.flagTestFormat : this.testFormat) === fmt;
-        inp.disabled = fmt === "click" && !WORLD.loaded;
-        inp.addEventListener("change", () => {
-          if (isFlag) this.flagTestFormat = fmt as "type" | "mc";
-          else this.testFormat = fmt;
-        });
-        const sp = document.createElement("span");
-        sp.textContent =
-          fmt === "type" ? t("optType", lang) : fmt === "mc" ? t("optMc", lang) : t("optClick", lang);
-        lbl.append(inp, sp);
-        rqFmtRow.appendChild(lbl);
+    const rqFmtRow = document.createElement("div");
+    rqFmtRow.className = "chip-row mb-3";
+    const opts = isFlag ? (["type", "mc"] as const) : (["type", "mc", "click"] as const);
+    opts.forEach((fmt) => {
+      const lbl = document.createElement("label");
+      lbl.className = "choice-chip";
+      const inp = document.createElement("input");
+      inp.type = "radio";
+      inp.name = isFlag ? "learnFlagRegFmt" : "learnMapRegFmt";
+      inp.checked = (isFlag ? this.flagTestFormat : this.testFormat) === fmt;
+      inp.disabled = fmt === "click" && !WORLD.loaded;
+      inp.addEventListener("change", () => {
+        if (isFlag) this.flagTestFormat = fmt as "type" | "mc";
+        else this.testFormat = fmt;
       });
-      rqCard.appendChild(rqFmtRow);
-    }
+      const sp = document.createElement("span");
+      sp.textContent =
+        fmt === "type" ? t("optType", lang) : fmt === "mc" ? t("optMc", lang) : t("optClick", lang);
+      lbl.append(inp, sp);
+      rqFmtRow.appendChild(lbl);
+    });
+    rqCard.appendChild(rqFmtRow);
     const rqBtn = document.createElement("button");
     rqBtn.type = "button";
     rqBtn.className = "btn-primary";
-    rqBtn.disabled = !allLessonsMastered;
     rqBtn.textContent = t("learnStartRegionQuiz", lang);
     rqBtn.addEventListener("click", () => {
       const selectedGame = isFlag
@@ -3315,9 +3304,6 @@ export class LearnController {
     });
     this.root.appendChild(grid);
 
-    const allPassed =
-      subLessons.every((l) => prog.lessons[lessonKey(l.id)]?.passed) ||
-      gdpLessons.every((l) => prog.lessons[lessonKey(l.id)]?.passed);
     const regCountries = getActiveCountries(listMode).filter((c) => c.region === this.currentRegion);
     const regProg = prog.regions[regionKey(this.currentRegion)];
     const rqCard = document.createElement("div");
@@ -3327,20 +3313,14 @@ export class LearnController {
     rqCard.appendChild(rqTitle);
     const rqDesc = document.createElement("p");
     rqDesc.className = "text-sm text-[var(--muted)] mt-0 mb-3";
-    rqDesc.textContent = allPassed
-      ? t("learnRegionUnlocked", lang, {
-          n: regCountries.length,
-          region: regionDisplayName(this.currentRegion, lang),
-        })
-      : t("learnRegionLocked", lang, {
-          n: lessons.length,
-          region: regionDisplayName(this.currentRegion, lang),
-        });
+    rqDesc.textContent = t("learnRegionUnlocked", lang, {
+      n: regCountries.length,
+      region: regionDisplayName(this.currentRegion, lang),
+    });
     rqCard.appendChild(rqDesc);
     const rqBtn = document.createElement("button");
     rqBtn.type = "button";
     rqBtn.className = "btn-primary";
-    rqBtn.disabled = !allPassed;
     rqBtn.textContent = t("learnStartRegionQuiz", lang);
     rqBtn.addEventListener("click", () => {
       this.cb.onStartTopicTest({ topic, kind: "region", region: this.currentRegion });
@@ -3511,17 +3491,10 @@ export class LearnController {
       }
       regBox.appendChild(lRow);
 
-      const allPassed = lessons.every((l) => learn.lessons[l.id]?.passed);
       const rqBtn = document.createElement("button");
       rqBtn.type = "button";
       rqBtn.className = "btn-primary btn-sm";
-      rqBtn.disabled = !allPassed;
-      rqBtn.textContent = allPassed
-        ? t("learnStartRegionQuiz", lang)
-        : t("learnRegionLocked", lang, {
-            n: lessons.length,
-            region: lang === "ja" ? reg.ja : reg.en,
-          });
+      rqBtn.textContent = t("learnStartRegionQuiz", lang);
       rqBtn.addEventListener("click", () => {
         this.cb.onStartTopicTest({ topic: "ac", kind: "region", regionId: reg.id });
       });
@@ -4530,17 +4503,10 @@ export class LearnController {
       }
       regBox.appendChild(lRow);
 
-      const allPassed = lessons.every((l) => learn.lessons[l.id]?.passed);
       const rqBtn = document.createElement("button");
       rqBtn.type = "button";
       rqBtn.className = "btn-primary btn-sm";
-      rqBtn.disabled = !allPassed;
-      rqBtn.textContent = allPassed
-        ? t("learnStartRegionQuiz", lang)
-        : t("learnRegionLocked", lang, {
-            n: lessons.length,
-            region: lang === "ja" ? reg.ja : reg.en,
-          });
+      rqBtn.textContent = t("learnStartRegionQuiz", lang);
       rqBtn.addEventListener("click", () => {
         this.cb.onStartTopicTest({ topic: "us", kind: "region", regionId: reg.id });
       });

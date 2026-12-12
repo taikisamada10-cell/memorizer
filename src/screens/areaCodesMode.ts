@@ -432,17 +432,10 @@ export class AreaCodesController {
       }
       regBox.appendChild(lRow);
 
-      const allPassed = lessons.every((l) => learn.lessons[l.id]?.passed);
       const rqBtn = document.createElement("button");
       rqBtn.type = "button";
       rqBtn.className = "btn-primary btn-sm";
-      rqBtn.disabled = !allPassed;
-      rqBtn.textContent = allPassed
-        ? t("learnStartRegionQuiz", lang)
-        : t("learnRegionLocked", lang, {
-            n: lessons.length,
-            region: lang === "ja" ? reg.ja : reg.en,
-          });
+      rqBtn.textContent = t("learnStartRegionQuiz", lang);
       rqBtn.addEventListener("click", () => {
         const regCodes = reg.states.flatMap((id) => AC_STATE_BY_ID[id]?.codes || []);
         const stats = getAreaCodeStats();

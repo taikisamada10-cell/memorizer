@@ -156,9 +156,11 @@ function sanitizeRoomState(room: StoredRoom, now: number): DuelRoomState {
     totalRounds: room.totalRounds,
     roundIdx: room.roundIdx,
     serverNow: now,
+    updatedAt: room.updatedAt,
     countdownEndsAt: room.countdownEndsAt,
     roundStartedAt: room.roundStartedAt,
     roundDeadlineAt: room.roundDeadlineAt,
+    roundEndAt: room.roundEndAt,
     roundWinnerId: room.roundWinnerId,
     roundWinnerName: room.roundWinnerName,
     roundWinnerMs: room.roundWinnerMs,
@@ -185,6 +187,10 @@ function sanitizeRoomState(room: StoredRoom, now: number): DuelRoomState {
   };
 }
 
+function bumpRoomUpdatedAt(room: StoredRoom, now: number): void {
+  room.updatedAt = Math.max(room.updatedAt + 1, now);
+}
+
 function startCountdownInRoom(room: StoredRoom, now: number): void {
   room.status = "countdown";
   room.roundIdx = 0;
@@ -208,13 +214,13 @@ function startCountdownInRoom(room: StoredRoom, now: number): void {
     p.lastWrongAt = 0;
     p.typingUntil = 0;
   }
-  room.updatedAt = now;
+  bumpRoomUpdatedAt(room, now);
 }
 
 function startRoundAt(room: StoredRoom, startAt: number): void {
   if (room.roundIdx >= room.rounds.length) {
     room.status = "finished";
-    room.updatedAt = startAt;
+    bumpRoomUpdatedAt(room, startAt);
     return;
   }
   room.status = "playing";
@@ -227,7 +233,7 @@ function startRoundAt(room: StoredRoom, startAt: number): void {
   for (const p of room.players) {
     p.typingUntil = 0;
   }
-  room.updatedAt = startAt;
+  bumpRoomUpdatedAt(room, startAt);
 }
 
 function reconcileRoom(room: StoredRoom, now: number, activePlayerId?: string): boolean {
@@ -247,71 +253,69 @@ function reconcileRoom(room: StoredRoom, now: number, activePlayerId?: string): 
     }
   }
 
-  // Evict disconnected/closed tabs that haven't polled in > 65s
+  // Evict disconnected/closed tabs that haven't polled in > 90s
   if (room.status === "lobby" || room.status === "countdown" || room.status === "playing") {
     const stale = room.players.filter((p) => now - p.lastSeenAt > PLAYER_IDLE_EVICT_MS);
-    if (stale.length > 0 && stale.length < room.players.length) {
+    if (stale.length > 0) {
       if (room.status === "lobby") {
         room.players = room.players.filter((p) => now - p.lastSeenAt <= PLAYER_IDLE_EVICT_MS);
-      } else {
+        changed = true;
+      } else if (stale.length < room.players.length) {
         for (const p of room.players) {
           if (now - p.lastSeenAt > PLAYER_IDLE_EVICT_MS && p.connected) {
             p.connected = false;
             p.typingUntil = 0;
+            changed = true;
           }
         }
       }
-      const remainingActive = room.players.filter((p) => p.connected);
-      if (remainingActive.length > 0 && !remainingActive.some((p) => p.id === room.hostId)) {
-        room.hostId = remainingActive[0].id;
+      if (changed) {
+        const remainingActive = room.players.filter((p) => p.connected);
+        if (remainingActive.length > 0 && !remainingActive.some((p) => p.id === room.hostId)) {
+          room.hostId = remainingActive[0].id;
+        }
+        bumpRoomUpdatedAt(room, now);
       }
-      room.updatedAt = now;
-      changed = true;
     }
   }
 
   // Advance server-authoritative timers cleanly across state transitions
-  let guard = 0;
-  while (guard++ < 6) {
-    if (room.status === "countdown" && now >= room.countdownEndsAt) {
-      startRoundAt(room, room.countdownEndsAt);
-      changed = true;
-      continue;
+  if (room.status === "countdown" && now >= room.countdownEndsAt) {
+    startRoundAt(room, now);
+    changed = true;
+  } else if (room.status === "playing" && !room.roundWinnerId && now >= room.roundDeadlineAt) {
+    const round = room.rounds[room.roundIdx];
+    room.status = "round_end";
+    room.roundWinnerId = null;
+    room.roundWinnerName = null;
+    room.roundWinnerMs = null;
+    room.roundEndAt = now;
+    for (const p of room.players) p.typingUntil = 0;
+    if (round) {
+      room.roundHistory.push({
+        round: room.roundIdx + 1,
+        kind: round.kind,
+        code: round.code,
+        winnerId: null,
+        winnerName: null,
+        reactionMs: null,
+      });
     }
-    if (room.status === "playing" && !room.roundWinnerId && now >= room.roundDeadlineAt) {
-      const round = room.rounds[room.roundIdx];
-      room.status = "round_end";
-      room.roundWinnerId = null;
-      room.roundWinnerName = null;
-      room.roundWinnerMs = null;
-      room.roundEndAt = room.roundDeadlineAt;
-      for (const p of room.players) p.typingUntil = 0;
-      if (round) {
-        room.roundHistory.push({
-          round: room.roundIdx + 1,
-          kind: round.kind,
-          code: round.code,
-          winnerId: null,
-          winnerName: null,
-          reactionMs: null,
-        });
-      }
-      room.updatedAt = now;
-      changed = true;
-      continue;
+    bumpRoomUpdatedAt(room, now);
+    changed = true;
+  } else if (
+    room.status === "round_end" &&
+    room.roundEndAt > 0 &&
+    now >= room.roundEndAt + DUEL_ROUND_PAUSE_MS
+  ) {
+    if (room.roundIdx + 1 >= room.rounds.length) {
+      room.status = "finished";
+      bumpRoomUpdatedAt(room, now);
+    } else {
+      room.roundIdx += 1;
+      startRoundAt(room, now);
     }
-    if (room.status === "round_end" && room.roundEndAt > 0 && now >= room.roundEndAt + DUEL_ROUND_PAUSE_MS) {
-      if (room.roundIdx + 1 >= room.rounds.length) {
-        room.status = "finished";
-        room.updatedAt = now;
-      } else {
-        room.roundIdx += 1;
-        startRoundAt(room, room.roundEndAt + DUEL_ROUND_PAUSE_MS);
-      }
-      changed = true;
-      continue;
-    }
-    break;
+    changed = true;
   }
 
   return changed;
@@ -346,7 +350,9 @@ async function mutateRoomWithCas(
     const reconciled = reconcileRoom(room, now);
     const out = mutator(room, now);
     if (out.error) {
-      if (reconciled) {
+      if (out.deleteRoom) {
+        await store.deleteKey(key);
+      } else if (reconciled) {
         await store.setIfMatch(key, room, existing.etag);
       }
       return {
@@ -547,11 +553,18 @@ async function joinRoomCore(
       existing.avatar = player.avatar;
       existing.connected = true;
       existing.lastSeenAt = now;
-      room.updatedAt = now;
+      bumpRoomUpdatedAt(room, now);
       return { save: true, result: { playerId: player.id } };
     }
 
     const connectedCount = room.players.filter((p) => p.connected).length;
+    if (connectedCount === 0) {
+      return {
+        save: true,
+        deleteRoom: true,
+        error: { status: 404, code: "ROOM_NOT_FOUND", message: "Room closed." },
+      };
+    }
     if (connectedCount >= DUEL_MAX_PLAYERS) {
       return { save: false, error: { status: 409, code: "ROOM_FULL", message: "Room is full." } };
     }
@@ -567,6 +580,7 @@ async function joinRoomCore(
       room.roundIdx = 0;
       room.roundHistory = [];
       room.rounds = [];
+      room.roundEndAt = 0;
       room.roundWinnerId = null;
       room.roundWinnerName = null;
       room.roundWinnerMs = null;
@@ -594,7 +608,7 @@ async function joinRoomCore(
       typingUntil: 0,
       lastSeenAt: now,
     });
-    room.updatedAt = now;
+    bumpRoomUpdatedAt(room, now);
     return { save: true, result: { playerId: player.id } };
   });
 
@@ -631,17 +645,28 @@ export async function handleDuelHttpRequest(
         };
       }
 
-      const existing = await store.getWithEtag<StoredRoom>(roomKey(code));
-      if (!existing) {
-        return {
-          status: 404,
-          body: { ok: false, code: "ROOM_NOT_FOUND", message: "Room not found." },
-        };
-      }
+      for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
+        const existing = await store.getWithEtag<StoredRoom>(roomKey(code));
+        if (!existing) {
+          return {
+            status: 404,
+            body: { ok: false, code: "ROOM_NOT_FOUND", message: "Room not found." },
+          };
+        }
 
-      const room = existing.data;
-      const dirty = reconcileRoom(room, now, playerId || undefined);
-      if (dirty) {
+        const tNow = Date.now();
+        const room = existing.data;
+        const prevPlayersCount = room.players.length;
+        const prevStatus = room.status;
+        const dirty = reconcileRoom(room, tNow, playerId || undefined);
+
+        if (!dirty) {
+          return {
+            status: 200,
+            body: { ok: true, serverNow: tNow, room: sanitizeRoomState(room, tNow) },
+          };
+        }
+
         const remainingConnected = room.players.filter((p) => p.connected);
         if (remainingConnected.length === 0) {
           await store.deleteKey(roomKey(code));
@@ -651,15 +676,37 @@ export async function handleDuelHttpRequest(
             body: { ok: false, code: "ROOM_NOT_FOUND", message: "Room closed." },
           };
         }
-        await store.setIfMatch(roomKey(code), room, existing.etag);
-        if (room.isPublic && room.status !== "lobby") {
-          await syncOpenRoomIndex(store, null, code);
+
+        const wr = await store.setIfMatch(roomKey(code), room, existing.etag);
+        if (wr.modified) {
+          if (room.isPublic && room.status !== "lobby") {
+            await syncOpenRoomIndex(store, null, code);
+          } else if (
+            room.isPublic &&
+            room.status === "lobby" &&
+            (prevPlayersCount !== room.players.length || prevStatus !== room.status)
+          ) {
+            await syncOpenRoomIndex(store, room);
+          }
+          return {
+            status: 200,
+            body: { ok: true, serverNow: tNow, room: sanitizeRoomState(room, tNow) },
+          };
         }
       }
 
+      // Fallback read if CAS contended across all retries
+      const latest = await store.getWithEtag<StoredRoom>(roomKey(code));
+      if (!latest) {
+        return {
+          status: 404,
+          body: { ok: false, code: "ROOM_NOT_FOUND", message: "Room not found." },
+        };
+      }
+      const fNow = Date.now();
       return {
         status: 200,
-        body: { ok: true, serverNow: now, room: sanitizeRoomState(room, now) },
+        body: { ok: true, serverNow: fNow, room: sanitizeRoomState(latest.data, fNow) },
       };
     }
 
@@ -753,7 +800,9 @@ export async function handleDuelHttpRequest(
         if (msg.totalRounds !== undefined) room.totalRounds = parseDuelRounds(msg.totalRounds);
         if (msg.isPublic !== undefined) room.isPublic = Boolean(msg.isPublic);
         for (const p of room.players) p.ready = false;
-        room.updatedAt = tNow;
+        const hostP = room.players.find((x) => x.id === playerId);
+        if (hostP) hostP.lastSeenAt = tNow;
+        bumpRoomUpdatedAt(room, tNow);
         return { save: true };
       });
       if (res.status === 200 && res.room) {
@@ -773,7 +822,7 @@ export async function handleDuelHttpRequest(
         if (!p) return { save: false };
         p.ready = msg.ready !== undefined ? Boolean(msg.ready) : !p.ready;
         p.lastSeenAt = tNow;
-        room.updatedAt = tNow;
+        bumpRoomUpdatedAt(room, tNow);
         const connected = room.players.filter((x) => x.connected);
         if (connected.length >= 2 && connected.every((x) => x.ready)) {
           startCountdownInRoom(room, tNow);
@@ -824,6 +873,7 @@ export async function handleDuelHttpRequest(
         if (!p || !p.connected) return { save: false };
         p.typingUntil = tNow + 1800;
         p.lastSeenAt = tNow;
+        bumpRoomUpdatedAt(room, tNow);
         return { save: true };
       });
       return { status: res.status, body: res.body };
@@ -864,6 +914,7 @@ export async function handleDuelHttpRequest(
         const matched = validateRoundGuess(round.kind, round.code, answer, room.inputMode, lang);
         if (!matched) {
           p.lastWrongAt = tNow;
+          bumpRoomUpdatedAt(room, tNow);
           return {
             save: true,
             result: { matched: false, cooldownMs: DUEL_WRONG_COOLDOWN_MS },
@@ -891,7 +942,7 @@ export async function handleDuelHttpRequest(
           winnerName: p.name,
           reactionMs,
         });
-        room.updatedAt = tNow;
+        bumpRoomUpdatedAt(room, tNow);
         return { save: true, result: { matched: true, reactionMs } };
       });
       return { status: res.status, body: res.body };
@@ -904,7 +955,9 @@ export async function handleDuelHttpRequest(
       }
       const res = await mutateRoomWithCas(store, code, (room, tNow) => {
         if (room.status !== "finished") return { save: false };
-        if (!room.players.some((p) => p.id === playerId)) return { save: false };
+        const caller = room.players.find((p) => p.id === playerId);
+        if (!caller) return { save: false };
+        caller.lastSeenAt = tNow;
         room.status = "lobby";
         room.roundIdx = 0;
         room.roundHistory = [];
@@ -922,7 +975,7 @@ export async function handleDuelHttpRequest(
           p.ready = false;
           p.typingUntil = 0;
         }
-        room.updatedAt = tNow;
+        bumpRoomUpdatedAt(room, tNow);
         return { save: true };
       });
       if (res.status === 200 && res.room) {
@@ -952,7 +1005,7 @@ export async function handleDuelHttpRequest(
         if (room.hostId === playerId) {
           room.hostId = remainingConnected[0].id;
         }
-        room.updatedAt = tNow;
+        bumpRoomUpdatedAt(room, tNow);
         return { save: true };
       });
       if (res.room === null) {
