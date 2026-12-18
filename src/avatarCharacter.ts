@@ -239,6 +239,26 @@ export const RARE_COSMETICS: RareCosmeticDef[] = [
     descJa: "金縁のクラシック・アビエーターサングラス。",
     accentHex: "#2F6633",
   },
+  {
+    id: "bones",
+    nameEn: "Calavera Bone Crown",
+    nameJa: "ボーンマスター冠",
+    courseEn: "Bones Course",
+    courseJa: "骨格（骨）コース",
+    descEn: "Ivory bone-crest headband topped with an enamel skull emblem.",
+    descJa: "象牙色の骨クラウンとスカル紋章の冠。",
+    accentHex: "#6B5B45",
+  },
+  {
+    id: "muscles",
+    nameEn: "Olympian Champion Band",
+    nameJa: "オリンピアン・アスリートバンド",
+    courseEn: "Muscles Course",
+    courseJa: "筋肉コース",
+    descEn: "Crimson-gold athletic headband & laurel clasp for anatomical mastery.",
+    descJa: "紅と金のアスリートヘッドバンドと月桂留め具。",
+    accentHex: "#B52B2B",
+  },
 ];
 
 export const RARE_COSMETIC_BY_ID: Record<string, RareCosmeticDef> = Object.fromEntries(
@@ -1249,6 +1269,51 @@ export function renderCharacterSvg(cfg: CharacterAvatarConfig, sizePx = 80): SVG
       svg.appendChild(svgEl("line", { x1: 56, y1: 50, x2: 64, y2: 50, stroke: "#D49B2A", "stroke-width": 1.8 }));
       svg.appendChild(svgEl("line", { x1: 42, y1: 52, x2: 47, y2: 56, stroke: "#FFFFFF", "stroke-width": 1.3, opacity: 0.45 }));
       svg.appendChild(svgEl("line", { x1: 68, y1: 52, x2: 73, y2: 56, stroke: "#FFFFFF", "stroke-width": 1.3, opacity: 0.45 }));
+      break;
+    }
+    case "bones": {
+      // Ivory Bone-Crest Headband & Skull Emblem
+      svg.appendChild(
+        svgEl("path", {
+          d: "M34 32 Q60 25 86 32 L85 37 Q60 31 35 37 Z",
+          fill: "#F5F0E4",
+          stroke: "#7B6B53",
+          "stroke-width": 1.1,
+        })
+      );
+      svg.appendChild(svgEl("circle", { cx: 60, cy: 27, r: 6.2, fill: "#FAF6EC", stroke: "#7B6B53", "stroke-width": 1.1 }));
+      svg.appendChild(svgEl("rect", { x: 56.8, y: 31, width: 6.4, height: 3.4, rx: 1, fill: "#FAF6EC", stroke: "#7B6B53", "stroke-width": 0.9 }));
+      svg.appendChild(svgEl("circle", { cx: 57.6, cy: 26.8, r: 1.4, fill: "#352C22" }));
+      svg.appendChild(svgEl("circle", { cx: 62.4, cy: 26.8, r: 1.4, fill: "#352C22" }));
+      break;
+    }
+    case "muscles": {
+      // Crimson-Gold Olympian Champion Band
+      svg.appendChild(
+        svgEl("path", {
+          d: "M33 34 Q60 27 87 34 L86 40 Q60 33 34 40 Z",
+          fill: "#B52B2B",
+          stroke: "#6B1212",
+          "stroke-width": 1,
+        })
+      );
+      svg.appendChild(
+        svgEl("path", {
+          d: "M35 35.5 Q60 29 85 35.5",
+          fill: "none",
+          stroke: "#F2C64B",
+          "stroke-width": 1.4,
+        })
+      );
+      svg.appendChild(
+        svgEl("path", {
+          d: "M84 36 L94 42 L89 45 L83 38 Z M85 38 L93 49 L87 50 L82 40 Z",
+          fill: "#B52B2B",
+          stroke: "#6B1212",
+          "stroke-width": 0.8,
+        })
+      );
+      svg.appendChild(svgEl("circle", { cx: 60, cy: 33, r: 3.4, fill: "#F2C64B", stroke: "#8A5F0A", "stroke-width": 0.9 }));
       break;
     }
     default:

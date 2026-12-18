@@ -22,13 +22,27 @@ import {
   isGdpLessonId,
 } from "../data/countryGdp";
 import {
+  BONE_BY_ID,
+  BONE_ITEMS,
+  BONE_REGIONS,
+  getBoneLessonsForRegion,
+} from "../data/bones";
+import {
+  MUSCLE_BY_ID,
+  MUSCLE_ITEMS,
+  MUSCLE_REGIONS,
+  getMuscleLessonsForRegion,
+} from "../data/muscles";
+import {
   US_STATE_BY_ID,
   US_STATE_REGIONS,
   getUsLessonsForRegion,
 } from "../data/usStates";
 import {
+  areFlagsInterchangeable,
   countryDisplayName,
   countryTip,
+  getInterchangeableFlagCodes,
   regionDisplayName,
   subRegionDisplayName,
   t,
@@ -39,15 +53,19 @@ import type { MascotGuide } from "../mascot";
 import {
   ALL_REGIONS,
   clearAreaCodeProgress,
+  clearBonesProgress,
   clearCapitalsProgress,
   clearCurrencyProgress,
   clearDialLangProgress,
   clearFlagLearnProgress,
   clearGeoFactsProgress,
   clearLearnProgress,
+  clearMusclesProgress,
   clearUsStatesProgress,
   getAreaCodeLearn,
   getAreaCodeStats,
+  getBonesLearn,
+  getBonesStats,
   getCapitalsLearn,
   getCapitalsStats,
   getCurrencyLearn,
@@ -59,10 +77,15 @@ import {
   getGeoFactsStats,
   getHistory,
   getLearnProgress,
+  getMusclesLearn,
+  getMusclesStats,
   getUsStatesLearn,
   getUsStatesStats,
 } from "../storage";
 import type {
+  AnatomyItem,
+  AnatomyKind,
+  AnatomyLesson,
   AreaCodeLesson,
   Lang,
   Lesson,
@@ -71,7 +94,13 @@ import type {
   RegionId,
   UsStateLesson,
 } from "../types";
+import {
+  buildAnatomyDiagramSlot,
+  buildInteractiveAnatomyViewport,
+  type AnatomyViewportHandle,
+} from "./anatomyDiagram";
 import { buildAreaCodeMapSlot } from "./areaCodesMode";
+import { buildAnatomyPlateBanner } from "./courseVisuals";
 import { openCountryModal, renderFlagImgOrEmoji } from "./resultsAnalysis";
 
 export type LearnTopic =
@@ -85,7 +114,9 @@ export type LearnTopic =
   | "drive"
   | "sub"
   | "us"
-  | "ac";
+  | "ac"
+  | "bones"
+  | "muscles";
 
 export type TopicTestRequest =
   | { topic: "cap" | "curr" | "dial" | "lang" | "tld" | "drive" | "sub"; kind: "lesson"; lesson: Lesson }
@@ -93,7 +124,9 @@ export type TopicTestRequest =
   | { topic: "us"; kind: "lesson"; lesson: UsStateLesson }
   | { topic: "us"; kind: "region"; regionId: string }
   | { topic: "ac"; kind: "lesson"; lesson: AreaCodeLesson }
-  | { topic: "ac"; kind: "region"; regionId: string };
+  | { topic: "ac"; kind: "region"; regionId: string }
+  | { topic: "bones" | "muscles"; kind: "lesson"; lesson: AnatomyLesson }
+  | { topic: "bones" | "muscles"; kind: "region"; regionId: string };
 
 export interface LearnCallbacks {
   getLang: () => Lang;
@@ -123,6 +156,8 @@ interface FlashCardItem {
   flagCode?: string;
   flagName?: string;
   usStateId?: string;
+  anatomyKind?: AnatomyKind;
+  anatomyId?: string;
   frontTitle: string;
   frontSub?: string;
   backTitle: string;
@@ -146,6 +181,8 @@ interface PracticeItem {
   flagName?: string;
   badgeText?: string;
   usStateId?: string;
+  anatomyKind?: AnatomyKind;
+  anatomyId?: string;
   promptText: string;
   promptSub?: string;
   answerText: string;
@@ -234,6 +271,10 @@ export class LearnController {
   private activeUsLesson: UsStateLesson | null = null;
   private previewUsStateId: string | null = null;
   private revealedUsStates = new Set<string>();
+  private activeAnatomyLesson: AnatomyLesson | null = null;
+  private previewAnatomyId: string | null = null;
+  private revealedAnatomyIds = new Set<string>();
+  private anatomyViewport: AnatomyViewportHandle | null = null;
 
   private weakDeckActive = false;
   private practiceRegionActive = false;
@@ -260,6 +301,7 @@ export class LearnController {
       this.activeLesson = null;
       this.activeAcLesson = null;
       this.activeUsLesson = null;
+      this.activeAnatomyLesson = null;
       this.weakDeckActive = false;
       this.practiceRegionActive = false;
       this.practiceSeedKeys = [];
@@ -268,10 +310,12 @@ export class LearnController {
       this.showSelectedDetails = false;
       this.previewStateId = null;
       this.previewUsStateId = null;
+      this.previewAnatomyId = null;
       this.revealedCodes.clear();
       this.revealedFlagNames.clear();
       this.revealedAcStates.clear();
       this.revealedUsStates.clear();
+      this.revealedAnatomyIds.clear();
       this.cb.onTopicChange?.(topic);
     }
   }
@@ -330,6 +374,8 @@ export class LearnController {
     this.stopPracticeRuntime();
     this.mapView?.destroy();
     this.mapView = null;
+    this.anatomyViewport?.destroy();
+    this.anatomyViewport = null;
   }
 
   private detachFlashKeys(): void {
@@ -355,6 +401,20 @@ export class LearnController {
   }
 
   private getTopicMasteryCounts(topic: LearnTopic): { done: number; total: number } {
+    if (topic === "bones") {
+      const learn = getBonesLearn();
+      return {
+        done: BONE_REGIONS.filter((r) => learn.regions[r.id]?.passed).length,
+        total: BONE_REGIONS.length,
+      };
+    }
+    if (topic === "muscles") {
+      const learn = getMusclesLearn();
+      return {
+        done: MUSCLE_REGIONS.filter((r) => learn.regions[r.id]?.passed).length,
+        total: MUSCLE_REGIONS.length,
+      };
+    }
     if (topic === "ac") {
       const learn = getAreaCodeLearn();
       return {
@@ -411,7 +471,11 @@ export class LearnController {
               ? getUsStatesStats()
               : topic === "ac"
                 ? getAreaCodeStats()
-                : getGeoFactsStats();
+                : topic === "bones"
+                  ? getBonesStats()
+                  : topic === "muscles"
+                    ? getMusclesStats()
+                    : getGeoFactsStats();
     for (const [k, pair] of Object.entries(raw)) {
       if (pair[0] + pair[1] > 0) out.set(k, [pair[0], pair[1]]);
     }
@@ -426,10 +490,14 @@ export class LearnController {
         ? new Set(Object.keys(US_STATE_BY_ID))
         : topic === "ac"
           ? new Set(Object.keys(AC_CODE_TO_STATE))
-          : new Set(getActiveCountries(mode).map((c) => c.code));
+          : topic === "bones"
+            ? new Set(Object.keys(BONE_BY_ID))
+            : topic === "muscles"
+              ? new Set(Object.keys(MUSCLE_BY_ID))
+              : new Set(getActiveCountries(mode).map((c) => c.code));
 
     return Array.from(stats.entries())
-      .filter(([k, [ok, bad]]) => {
+      .filter(([k, [_ok, bad]]) => {
         if (!validSet.has(k) || bad <= 0) return false;
         if (isFactTopic(topic) && topic !== "cap" && topic !== "sub" && !COUNTRY_FACTS[k]) {
           return false;
@@ -469,6 +537,8 @@ export class LearnController {
       ["sub", t("learnTopicSub", lang)],
       ["us", t("learnTopicUs", lang)],
       ["ac", t("learnTopicAreaCodes", lang)],
+      ["bones", t("learnTopicBones", lang)],
+      ["muscles", t("learnTopicMuscles", lang)],
     ];
     for (const [tp, label] of items) {
       const isAct = this.topic === tp;
@@ -563,6 +633,39 @@ export class LearnController {
           });
           onNext = () => {
             this.cb.onStartTopicTest({ topic: "ac", kind: "region", regionId: reg.id });
+          };
+        }
+      }
+    } else if (topic === "bones" || topic === "muscles") {
+      const learn = topic === "bones" ? getBonesLearn() : getMusclesLearn();
+      const regions = topic === "bones" ? BONE_REGIONS : MUSCLE_REGIONS;
+      const getLessons = topic === "bones" ? getBoneLessonsForRegion : getMuscleLessonsForRegion;
+      totalRegions = regions.length;
+      for (const reg of regions) {
+        if (learn.regions[reg.id]?.passed) doneRegions++;
+        const ls = getLessons(reg.id);
+        for (const l of ls) {
+          totalLessons++;
+          if (learn.lessons[l.id]?.passed) {
+            passedLessons++;
+          } else if (!onNext) {
+            nextLabel = t("learnContinueLesson", lang, {
+              lesson: lang === "ja" ? l.titleJa : l.titleEn,
+            });
+            onNext = () => {
+              this.activeAnatomyLesson = l;
+              this.revealedAnatomyIds.clear();
+              this.cb.mascot.say("lessonOpen");
+              this.render();
+            };
+          }
+        }
+        if (!onNext && ls.every((l) => learn.lessons[l.id]?.passed) && !learn.regions[reg.id]?.passed) {
+          nextLabel = t("learnContinueRegQuiz", lang, {
+            region: lang === "ja" ? reg.ja : reg.en,
+          });
+          onNext = () => {
+            this.cb.onStartTopicTest({ topic, kind: "region", regionId: reg.id });
           };
         }
       }
@@ -726,6 +829,12 @@ export class LearnController {
     if (topic === "ac") {
       return shuffleArr(Object.keys(AC_CODE_TO_STATE)).slice(0, limit);
     }
+    if (topic === "bones") {
+      return shuffleArr(BONE_ITEMS.map((b) => b.id)).slice(0, limit);
+    }
+    if (topic === "muscles") {
+      return shuffleArr(MUSCLE_ITEMS.map((m) => m.id)).slice(0, limit);
+    }
     const mode = this.cb.getListMode();
     const pool = getActiveCountries(mode)
       .filter((c) => {
@@ -868,7 +977,7 @@ export class LearnController {
 
   private buildCountryFlashCards(
     codes: string[],
-    topic: Exclude<LearnTopic, "us" | "ac">,
+    topic: Exclude<LearnTopic, "us" | "ac" | "bones" | "muscles">,
     lang: Lang,
     reverse: boolean
   ): FlashCardItem[] {
@@ -1073,6 +1182,53 @@ export class LearnController {
     return out;
   }
 
+  private buildAnatomyFlashCards(
+    ids: string[],
+    kind: AnatomyKind,
+    lang: Lang,
+    reverse: boolean
+  ): FlashCardItem[] {
+    const dict = kind === "bones" ? BONE_BY_ID : MUSCLE_BY_ID;
+    const out: FlashCardItem[] = [];
+    for (const id of ids) {
+      const it = dict[id];
+      if (!it) continue;
+      const name = lang === "ja" ? it.ja : it.name;
+      const otherName = lang === "ja" ? it.name : it.ja;
+      const common = lang === "ja" ? it.commonJa : it.commonEn;
+      const fn = lang === "ja" ? it.functionJa : it.functionEn;
+      const tip = lang === "ja" ? it.tipJa : it.tipEn;
+      const accuracyText = this.formatAccuracy(it.id, kind, lang);
+
+      if (!reverse) {
+        out.push({
+          key: it.id,
+          anatomyKind: kind,
+          anatomyId: it.id,
+          frontTitle: lang === "ja" ? "ハイライトされた部位は？" : "Name the highlighted structure",
+          frontSub: common,
+          backTitle: name,
+          backSub: `${otherName} — ${fn}`,
+          tip,
+          accuracyText,
+        });
+      } else {
+        out.push({
+          key: it.id,
+          anatomyKind: kind,
+          anatomyId: it.id,
+          frontTitle: name,
+          frontSub: `${otherName} · ${common}`,
+          backTitle: common,
+          backSub: fn,
+          tip,
+          accuracyText,
+        });
+      }
+    }
+    return out;
+  }
+
   private renderFlashcardDeck(
     deckId: string,
     topic: LearnTopic,
@@ -1222,7 +1378,16 @@ export class LearnController {
         Boolean(card.flagCode) && !(state.reverse && topic === "flag");
       const showFlagOnBack = Boolean(card.flagCode) && state.reverse && topic === "flag";
 
-      if (showFlagOnFront && card.flagCode) {
+      if (card.anatomyKind && card.anatomyId && !state.reverse) {
+        const mini = buildAnatomyDiagramSlot(card.anatomyKind, {
+          litIds: new Set([card.anatomyId]),
+          dimNonLit: true,
+          lang,
+          mini: true,
+          hideLabelsInQuiz: true,
+        });
+        cardStage.appendChild(mini);
+      } else if (showFlagOnFront && card.flagCode) {
         cardStage.appendChild(
           renderFlagImgOrEmoji(
             card.flagCode,
@@ -1300,6 +1465,16 @@ export class LearnController {
             mini: true,
             dimNonLit: true,
             hideTerritories: topic === "us",
+          });
+          mini.className = `${mini.className} mx-auto mt-2`;
+          divider.appendChild(mini);
+        } else if (card.anatomyKind && card.anatomyId && state.reverse) {
+          const mini = buildAnatomyDiagramSlot(card.anatomyKind, {
+            litIds: new Set([card.anatomyId]),
+            dimNonLit: true,
+            lang,
+            mini: true,
+            hideLabelsInQuiz: true,
           });
           mini.className = `${mini.className} mx-auto mt-2`;
           divider.appendChild(mini);
@@ -1425,6 +1600,34 @@ export class LearnController {
           scramblePrompt: code,
           scrambleSub: note || t("acTitle", lang),
           tip: lang === "ja" ? st.tipJa : st.tipEn,
+        });
+      }
+      return out;
+    }
+
+    if (topic === "bones" || topic === "muscles") {
+      const dict = topic === "bones" ? BONE_BY_ID : MUSCLE_BY_ID;
+      for (const id of keys) {
+        const it: AnatomyItem | undefined = dict[id];
+        if (!it) continue;
+        const name = lang === "ja" ? it.ja : it.name;
+        const common = lang === "ja" ? it.commonJa : it.commonEn;
+        const fn = lang === "ja" ? it.functionJa : it.functionEn;
+        out.push({
+          key: it.id,
+          anatomyKind: topic,
+          anatomyId: it.id,
+          promptText: fn,
+          promptSub: common,
+          answerText: name,
+          answerSub: lang === "ja" ? it.name : it.ja,
+          matchLeftLabel: name,
+          matchRightLabel: common,
+          matchKey: it.id,
+          scrambleTarget: name,
+          scramblePrompt: common,
+          scrambleSub: fn,
+          tip: lang === "ja" ? it.tipJa : it.tipEn,
         });
       }
       return out;
@@ -1633,6 +1836,18 @@ export class LearnController {
     if (topic === "ac") {
       for (const st of Object.values(AC_STATE_BY_ID)) {
         add(`${lang === "ja" ? st.ja : st.name} (${st.id})`, st.id);
+      }
+      return out;
+    }
+    if (topic === "bones") {
+      for (const b of BONE_ITEMS) {
+        add(lang === "ja" ? b.ja : b.name, b.id);
+      }
+      return out;
+    }
+    if (topic === "muscles") {
+      for (const m of MUSCLE_ITEMS) {
+        add(lang === "ja" ? m.ja : m.name, m.id);
       }
       return out;
     }
@@ -1897,7 +2112,10 @@ export class LearnController {
         const rItem = rightOrder.find((i) => i.key === selectedRightKey);
         if (!lItem || !rItem) return;
 
-        if (getMatchKey(lItem) === getMatchKey(rItem)) {
+        const kL = getMatchKey(lItem);
+        const kR = getMatchKey(rItem);
+        const isPairMatch = topic === "flag" ? areFlagsInterchangeable(kL, kR) : kL === kR;
+        if (isPairMatch) {
           clearWrongTimer();
           matchedLeft.add(lItem.key);
           matchedRight.add(rItem.key);
@@ -2015,7 +2233,9 @@ export class LearnController {
         ];
         return cur.matchKey === "R" ? [opts[1], opts[0]] : opts;
       }
-      const seen = new Set<string>([cur.matchKey]);
+      const seen = new Set<string>(
+        topic === "flag" ? getInterchangeableFlagCodes(cur.matchKey) : [cur.matchKey]
+      );
       const dist: PracticeDistractor[] = [];
       for (const it of shuffleArr(allItems)) {
         if (!seen.has(it.matchKey)) {
@@ -2167,7 +2387,17 @@ export class LearnController {
 
       const qHead = document.createElement("div");
       qHead.className = "flex flex-col items-center text-center gap-2";
-      if (cur.flagCode && topic !== "map") {
+      if (cur.anatomyKind && cur.anatomyId) {
+        qHead.appendChild(
+          buildAnatomyDiagramSlot(cur.anatomyKind, {
+            litIds: new Set([cur.anatomyId]),
+            dimNonLit: true,
+            lang,
+            mini: true,
+            hideLabelsInQuiz: true,
+          })
+        );
+      } else if (cur.flagCode && topic !== "map") {
         qHead.appendChild(
           renderFlagImgOrEmoji(
             cur.flagCode,
@@ -2196,10 +2426,13 @@ export class LearnController {
 
       const optsGrid = document.createElement("div");
       optsGrid.className = "grid grid-cols-1 sm:grid-cols-2 gap-2.5";
+      const isOptCorrect = (optKey: string) =>
+        topic === "flag" ? areFlagsInterchangeable(optKey, cur.matchKey) : optKey === cur.matchKey;
+
       const pickOption = (opt: PracticeDistractor) => {
         if (chosenKey !== null) return;
         chosenKey = opt.matchKey;
-        if (opt.matchKey === cur.matchKey) {
+        if (isOptCorrect(opt.matchKey)) {
           correctCount++;
           streak++;
           if (streak > bestStreak) bestStreak = streak;
@@ -2217,7 +2450,7 @@ export class LearnController {
         let cls = "mc-btn";
         let keyLabel = String(optIdx + 1);
         if (chosenKey !== null) {
-          if (opt.matchKey === cur.matchKey) {
+          if (isOptCorrect(opt.matchKey)) {
             cls += " is-right";
             keyLabel = "✓";
           } else if (opt.matchKey === chosenKey) {
@@ -2250,7 +2483,7 @@ export class LearnController {
       };
 
       if (chosenKey !== null) {
-        const ok = chosenKey === cur.matchKey;
+        const ok = isOptCorrect(chosenKey);
         const fbRow = document.createElement("div");
         fbRow.className =
           "pt-3 border-t border-[var(--line)] flex flex-wrap items-center justify-between gap-3";
@@ -2458,7 +2691,17 @@ export class LearnController {
 
       const pHead = document.createElement("div");
       pHead.className = "flex flex-col items-center text-center gap-1.5";
-      if (cur.flagCode && !cur.scrambleHideFlag) {
+      if (cur.anatomyKind && cur.anatomyId) {
+        pHead.appendChild(
+          buildAnatomyDiagramSlot(cur.anatomyKind, {
+            litIds: new Set([cur.anatomyId]),
+            dimNonLit: true,
+            lang,
+            mini: true,
+            hideLabelsInQuiz: true,
+          })
+        );
+      } else if (cur.flagCode && !cur.scrambleHideFlag) {
         pHead.appendChild(renderFlagImgOrEmoji(cur.flagCode, cur.flagName || "", "flag-thumb"));
       } else if (cur.badgeText) {
         const chip = document.createElement("span");
@@ -2754,6 +2997,9 @@ export class LearnController {
         (rev) => {
           if (this.topic === "us") return this.buildUsFlashCards(keys, lang, rev);
           if (this.topic === "ac") return this.buildAcFlashCards(keys, lang, rev);
+          if (this.topic === "bones" || this.topic === "muscles") {
+            return this.buildAnatomyFlashCards(keys, this.topic, lang, rev);
+          }
           return this.buildCountryFlashCards(keys, this.topic, lang, rev);
         },
         lang
@@ -2770,7 +3016,11 @@ export class LearnController {
         ? lang === "ja"
           ? "米国"
           : "USA"
-        : regionDisplayName(this.currentRegion, lang);
+        : this.topic === "bones"
+          ? t("learnTopicBones", lang)
+          : this.topic === "muscles"
+            ? t("learnTopicMuscles", lang)
+            : regionDisplayName(this.currentRegion, lang);
 
     const top = document.createElement("div");
     top.className = "flex flex-wrap items-center justify-between gap-2 mb-3";
@@ -2824,6 +3074,9 @@ export class LearnController {
         (rev) => {
           if (this.topic === "us") return this.buildUsFlashCards(keys, lang, rev);
           if (this.topic === "ac") return this.buildAcFlashCards(keys, lang, rev);
+          if (this.topic === "bones" || this.topic === "muscles") {
+            return this.buildAnatomyFlashCards(keys, this.topic, lang, rev);
+          }
           return this.buildCountryFlashCards(keys, this.topic, lang, rev);
         },
         lang
@@ -2855,6 +3108,10 @@ export class LearnController {
       this.renderUsLessonView(this.activeUsLesson, lang);
       return;
     }
+    if ((this.topic === "bones" || this.topic === "muscles") && this.activeAnatomyLesson) {
+      this.renderAnatomyLessonView(this.topic, this.activeAnatomyLesson, lang);
+      return;
+    }
     if (this.activeLesson) {
       if (this.topic === "flag") {
         this.renderFlagLessonView(this.activeLesson, lang);
@@ -2875,6 +3132,10 @@ export class LearnController {
     }
     if (this.topic === "us") {
       this.renderUsStatesOverview(lang);
+      return;
+    }
+    if (this.topic === "bones" || this.topic === "muscles") {
+      this.renderAnatomyOverview(this.topic, lang);
       return;
     }
     if (this.topic === "map" || this.topic === "flag") {
@@ -4671,6 +4932,354 @@ export class LearnController {
           if (this.revealedUsStates.has(stId)) this.revealedUsStates.delete(stId);
           else this.revealedUsStates.add(stId);
           syncHint();
+        });
+        list.appendChild(row);
+      }
+      this.root.appendChild(list);
+    }
+
+    const testBtn = document.createElement("button");
+    testBtn.type = "button";
+    testBtn.className = "btn-primary";
+    testBtn.textContent = t("capTestBtn", lang);
+    testBtn.addEventListener("click", startTest);
+    this.root.appendChild(testBtn);
+  }
+
+  private renderAnatomyOverview(kind: AnatomyKind, lang: Lang): void {
+    const isBones = kind === "bones";
+    const learn = isBones ? getBonesLearn() : getMusclesLearn();
+    const regions = isBones ? BONE_REGIONS : MUSCLE_REGIONS;
+    const dict = isBones ? BONE_BY_ID : MUSCLE_BY_ID;
+    const getLessons = isBones ? getBoneLessonsForRegion : getMuscleLessonsForRegion;
+    const masteredRegs = regions.filter((r) => learn.regions[r.id]?.passed).length;
+
+    const head = document.createElement("div");
+    head.className = "flex flex-wrap items-center justify-between gap-3 mb-3";
+    const h = document.createElement("h1");
+    h.className = "m-0";
+    h.textContent = t(isBones ? "learnBonesTitle" : "learnMusclesTitle", lang);
+    const countSpan = document.createElement("span");
+    countSpan.className = "text-sm font-semibold text-[var(--muted)] tabular-nums";
+    countSpan.textContent = t("learnMasteredCount", lang, {
+      done: masteredRegs,
+      total: regions.length,
+    });
+    head.append(h, countSpan);
+    this.root.appendChild(head);
+
+    this.renderTopicTabs(lang);
+    this.root.appendChild(this.buildCourseSummaryBar(kind, lang));
+    this.root.appendChild(
+      buildAnatomyPlateBanner(
+        kind,
+        lang,
+        lang === "ja"
+          ? "30の主要部位を前面・後面の解剖図でインタラクティブに学習"
+          : "Explore 30 major structures across anterior & posterior anatomical views",
+        lang === "ja"
+          ? `${masteredRegs}/${regions.length} エリア合格`
+          : `${masteredRegs}/${regions.length} regions mastered`
+      )
+    );
+    if (masteredRegs === regions.length) this.appendMasteryBanner(lang, kind);
+
+    const diagBox = document.createElement("div");
+    diagBox.className = "glass-panel mb-4";
+    const infoHost = document.createElement("div");
+
+    const renderInspector = () => {
+      infoHost.replaceChildren();
+      if (this.previewAnatomyId && dict[this.previewAnatomyId]) {
+        const it = dict[this.previewAnatomyId];
+        const info = document.createElement("div");
+        info.className = "mt-3 pt-3 border-t border-[var(--line)] space-y-1";
+        const row = document.createElement("div");
+        row.className = "flex flex-wrap items-baseline justify-between gap-2";
+        const strong = document.createElement("strong");
+        strong.textContent =
+          lang === "ja" ? `${it.ja} (${it.name})` : `${it.name} (${it.ja})`;
+        const commonSpan = document.createElement("span");
+        commonSpan.className = "font-bold text-[var(--accent)] text-sm";
+        commonSpan.textContent = lang === "ja" ? it.commonJa : it.commonEn;
+        row.append(strong, commonSpan);
+
+        const fnDiv = document.createElement("div");
+        fnDiv.className = "text-xs text-[var(--ink)]";
+        fnDiv.textContent = lang === "ja" ? it.functionJa : it.functionEn;
+
+        const tipDiv = document.createElement("div");
+        tipDiv.className = "text-xs text-[var(--muted)]";
+        tipDiv.textContent = lang === "ja" ? it.tipJa : it.tipEn;
+        info.append(row, fnDiv, tipDiv);
+        infoHost.appendChild(info);
+      } else {
+        const hint = document.createElement("div");
+        hint.className = "text-xs text-[var(--muted)] mt-2";
+        hint.textContent = t("learnAnatomyClickHint", lang);
+        infoHost.appendChild(hint);
+      }
+    };
+
+    const vp = buildInteractiveAnatomyViewport(kind, {
+      litIds: new Set(this.previewAnatomyId ? [this.previewAnatomyId] : []),
+      selectedId: this.previewAnatomyId,
+      lang,
+      clickable: true,
+      onClick: (id) => {
+        this.previewAnatomyId = this.previewAnatomyId === id ? null : id;
+        vp.updateState({
+          litIds: new Set(this.previewAnatomyId ? [this.previewAnatomyId] : []),
+          selectedId: this.previewAnatomyId,
+        });
+        renderInspector();
+      },
+    });
+    this.anatomyViewport = vp;
+    diagBox.append(vp.el, infoHost);
+    renderInspector();
+    this.root.appendChild(diagBox);
+
+    for (const reg of regions) {
+      const regBox = document.createElement("div");
+      regBox.className = "glass-panel mb-4";
+      const lessons = getLessons(reg.id);
+      const regProg = learn.regions[reg.id];
+      const rh = document.createElement("div");
+      rh.className = "flex flex-wrap items-center justify-between gap-2 mb-3";
+      const rhTitle = document.createElement("h2");
+      rhTitle.className = "m-0";
+      rhTitle.textContent = `${regProg?.passed ? "✓ " : ""}${lang === "ja" ? reg.ja : reg.en}`;
+      const rhPct = document.createElement("span");
+      rhPct.className = "text-xs text-[var(--muted)] tabular-nums";
+      rhPct.textContent = regProg ? `${regProg.best}%` : "";
+      rh.append(rhTitle, rhPct);
+      regBox.appendChild(rh);
+
+      const lRow = document.createElement("div");
+      lRow.className = "flex flex-wrap gap-2 mb-3";
+      for (const l of lessons) {
+        const lp = learn.lessons[l.id];
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = lp?.passed ? "btn-lesson-chip is-done" : "btn-lesson-chip";
+        const label = lang === "ja" ? l.titleJa : l.titleEn;
+        b.textContent = `${lp?.passed ? "✓ " : ""}${label} (${l.items.length})`;
+        b.addEventListener("click", () => {
+          this.activeAnatomyLesson = l;
+          this.revealedAnatomyIds.clear();
+          this.deckState = null;
+          this.cb.mascot.say("lessonOpen");
+          this.render();
+        });
+        lRow.appendChild(b);
+      }
+      regBox.appendChild(lRow);
+
+      const rqBtn = document.createElement("button");
+      rqBtn.type = "button";
+      rqBtn.className = "btn-primary btn-sm";
+      rqBtn.textContent = t("learnStartRegionQuiz", lang);
+      rqBtn.addEventListener("click", () => {
+        this.cb.onStartTopicTest({ topic: kind, kind: "region", regionId: reg.id });
+      });
+      regBox.appendChild(rqBtn);
+      this.root.appendChild(regBox);
+    }
+
+    this.appendResetButton(
+      lang,
+      () => {
+        if (isBones) clearBonesProgress();
+        else clearMusclesProgress();
+        this.render();
+      },
+      isBones ? "bonesResetBtn" : "musclesResetBtn"
+    );
+  }
+
+  private renderAnatomyLessonView(
+    kind: AnatomyKind,
+    lesson: AnatomyLesson,
+    lang: Lang
+  ): void {
+    const dict = kind === "bones" ? BONE_BY_ID : MUSCLE_BY_ID;
+
+    const top = document.createElement("div");
+    top.className = "flex flex-wrap items-center justify-between gap-2 mb-3";
+    const backBtn = document.createElement("button");
+    backBtn.type = "button";
+    backBtn.className = "btn-secondary btn-sm";
+    backBtn.textContent = t("btnBackToLessons", lang);
+    backBtn.addEventListener("click", () => {
+      this.activeAnatomyLesson = null;
+      this.deckState = null;
+      this.render();
+    });
+    const h = document.createElement("h1");
+    h.className = "m-0 text-xl";
+    h.textContent = lang === "ja" ? lesson.titleJa : lesson.titleEn;
+    top.append(backBtn, h, this.buildStudyModeToggle(lang));
+    this.root.appendChild(top);
+
+    const startTest = () => {
+      this.cb.onStartTopicTest({ topic: kind, kind: "lesson", lesson });
+    };
+
+    if (this.studyMode === "flashcards") {
+      this.renderFlashcardDeck(
+        `${kind}:${lesson.id}`,
+        kind,
+        (rev) => this.buildAnatomyFlashCards(lesson.items, kind, lang, rev),
+        lang,
+        startTest
+      );
+    } else if (this.studyMode !== "explore") {
+      this.renderPracticeToolHost(
+        this.studyMode,
+        kind,
+        this.buildPracticeItems(lesson.items, kind, lang),
+        lang,
+        startTest
+      );
+    } else {
+      let selectedLessonId: string | null = lesson.items[0] || null;
+      const rowSyncers = new Map<string, () => void>();
+      const rowEls = new Map<string, HTMLDivElement>();
+      const diagWrap = document.createElement("div");
+      diagWrap.className = "glass-panel mb-4";
+
+      const vp = buildInteractiveAnatomyViewport(kind, {
+        litIds: new Set(lesson.items),
+        selectedId: selectedLessonId,
+        dimNonLit: true,
+        clickable: true,
+        lang,
+        onClick: (id) => {
+          if (lesson.items.includes(id)) {
+            selectedLessonId = id;
+            if (this.revealedAnatomyIds.has(id)) this.revealedAnatomyIds.delete(id);
+            else this.revealedAnatomyIds.add(id);
+            rowSyncers.get(id)?.();
+            for (const [rid, el] of rowEls.entries()) {
+              el.classList.toggle("is-selected", rid === selectedLessonId);
+            }
+            vp.updateState({ selectedId: selectedLessonId });
+            syncToggleAllText();
+          }
+        },
+      });
+      this.anatomyViewport = vp;
+      diagWrap.appendChild(vp.el);
+      this.root.appendChild(diagWrap);
+
+      const ctrl = document.createElement("div");
+      ctrl.className = "flex flex-wrap items-center justify-between gap-3 mb-3";
+      const lbl = document.createElement("label");
+      lbl.className = "choice-chip";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = this.coverDetails;
+      const sp = document.createElement("span");
+      sp.textContent = t("learnAnatomyHideAnswers", lang);
+      lbl.append(cb, sp);
+
+      const toggleAllBtn = document.createElement("button");
+      toggleAllBtn.type = "button";
+      toggleAllBtn.className = "btn-secondary btn-sm";
+      const syncToggleAllText = () => {
+        const allRev =
+          !this.coverDetails || lesson.items.every((id) => this.revealedAnatomyIds.has(id));
+        toggleAllBtn.textContent = allRev ? t("learnHideAll", lang) : t("learnRevealAll", lang);
+      };
+      syncToggleAllText();
+
+      cb.addEventListener("change", () => {
+        this.coverDetails = cb.checked;
+        this.revealedAnatomyIds.clear();
+        for (const syncFn of rowSyncers.values()) syncFn();
+        syncToggleAllText();
+      });
+
+      toggleAllBtn.addEventListener("click", () => {
+        const allRev =
+          !this.coverDetails || lesson.items.every((id) => this.revealedAnatomyIds.has(id));
+        if (allRev) {
+          this.coverDetails = true;
+          cb.checked = true;
+          this.revealedAnatomyIds.clear();
+        } else {
+          for (const id of lesson.items) this.revealedAnatomyIds.add(id);
+        }
+        for (const syncFn of rowSyncers.values()) syncFn();
+        syncToggleAllText();
+      });
+      ctrl.append(lbl, toggleAllBtn);
+      this.root.appendChild(ctrl);
+
+      const list = document.createElement("div");
+      list.className = "glass-panel mb-4 divide-y divide-slate-200";
+      for (const id of lesson.items) {
+        const it = dict[id];
+        if (!it) continue;
+        const isRevealed = !this.coverDetails || this.revealedAnatomyIds.has(id);
+        const row = document.createElement("div");
+        row.className = `cap-row py-2.5 cursor-pointer ${isRevealed ? "revealed" : ""}${
+          id === selectedLessonId ? " is-selected" : ""
+        }`;
+
+        const topRow = document.createElement("div");
+        topRow.className = "flex flex-wrap items-center justify-between gap-3";
+        const left = document.createElement("div");
+        left.className = "flex flex-wrap items-baseline gap-2";
+        const nameEl = document.createElement("span");
+        nameEl.className = "font-bold text-[var(--ink)]";
+        nameEl.textContent = lang === "ja" ? `${it.ja} (${it.name})` : `${it.name} (${it.ja})`;
+        left.appendChild(nameEl);
+        const acc = this.formatAccuracy(it.id, kind, lang);
+        if (acc) {
+          const accEl = document.createElement("span");
+          accEl.className = "text-xs text-[var(--accent)] tabular-nums";
+          accEl.textContent = `· ${acc}`;
+          left.appendChild(accEl);
+        }
+
+        const right = document.createElement("div");
+        right.className = "cap-blur font-bold text-[var(--accent)] text-sm text-right";
+        right.textContent = lang === "ja" ? it.commonJa : it.commonEn;
+        topRow.append(left, right);
+        row.appendChild(topRow);
+
+        const fnLine = document.createElement("div");
+        fnLine.className = "text-xs text-[var(--ink)] mt-1";
+        const tipLine = document.createElement("div");
+        tipLine.className = "text-xs text-[var(--muted)] mt-0.5";
+
+        const syncHint = () => {
+          const rev = !this.coverDetails || this.revealedAnatomyIds.has(id);
+          row.classList.toggle("revealed", rev);
+          if (rev) {
+            fnLine.textContent = lang === "ja" ? it.functionJa : it.functionEn;
+            tipLine.textContent = lang === "ja" ? it.tipJa : it.tipEn;
+          } else {
+            fnLine.textContent = t("learnClickRowReveal", lang);
+            tipLine.textContent = "";
+          }
+        };
+        rowSyncers.set(id, syncHint);
+        rowEls.set(id, row);
+        syncHint();
+        row.append(fnLine, tipLine);
+        row.addEventListener("click", () => {
+          selectedLessonId = id;
+          if (this.revealedAnatomyIds.has(id)) this.revealedAnatomyIds.delete(id);
+          else this.revealedAnatomyIds.add(id);
+          syncHint();
+          for (const [rid, el] of rowEls.entries()) {
+            el.classList.toggle("is-selected", rid === selectedLessonId);
+          }
+          vp.updateState({ selectedId: selectedLessonId });
+          syncToggleAllText();
         });
         list.appendChild(row);
       }

@@ -8,19 +8,33 @@ import {
   getActiveCountries,
   getLessonsForRegion,
 } from "./data/countries";
+import { BONE_LESSONS } from "./data/bones";
 import { getGlobalGdpTier, getLessonPeersForId } from "./data/countryGdp";
+import { MUSCLE_LESSONS } from "./data/muscles";
 import { US_STATE_LESSONS } from "./data/usStates";
-import { applyLangToDom, countryDisplayName, guessCode, isCorrect, regionDisplayName, t } from "./i18n";
+import {
+  applyLangToDom,
+  areFlagsInterchangeable,
+  countryDisplayName,
+  guessCode,
+  isCorrect,
+  isFlagCorrect,
+  regionDisplayName,
+  t,
+} from "./i18n";
 import { MapView, WORLD, loadWorldAtlas } from "./mapEngine";
 import { MascotGuide } from "./mascot";
 import { AreaCodesController } from "./screens/areaCodesMode";
 import { AtlasController } from "./screens/atlasMode";
+import { BonesController } from "./screens/bonesMode";
 import { CapitalsController } from "./screens/capitalsMode";
 import { CurrenciesController } from "./screens/currenciesMode";
 import { DialLangController } from "./screens/dialingLangsMode";
 import { DuelController } from "./screens/duelMode";
 import { GeoFactsController } from "./screens/geoFactsMode";
+import { buildWelcomeVisual, type CourseVisualKind } from "./screens/courseVisuals";
 import { LearnController, type LearnTopic } from "./screens/learnMode";
+import { MusclesController } from "./screens/musclesMode";
 import { openAuthDialog } from "./screens/authDialog";
 import { openProfileDialog } from "./screens/profileDialog";
 import { renderFlagImgOrEmoji, renderResultsScreen } from "./screens/resultsAnalysis";
@@ -35,6 +49,7 @@ import {
   ALL_REGIONS,
   getActiveProfileMeta,
   getAreaCodeLearn,
+  getBonesLearn,
   getCapitalsLearn,
   getCurrencyLearn,
   getDialLangLearn,
@@ -42,6 +57,7 @@ import {
   getGeoFactsLearn,
   getHistory,
   getLearnProgress,
+  getMusclesLearn,
   getStartPrefs,
   getStoredLang,
   getStoredListMode,
@@ -73,9 +89,23 @@ type ScreenId =
   | "geo"
   | "us"
   | "ac"
+  | "bones"
+  | "muscles"
   | "duel";
 
-type QuizCategory = "map" | "flag" | "cap" | "curr" | "dial" | "tld" | "drive" | "sub" | "us" | "ac";
+type QuizCategory =
+  | "map"
+  | "flag"
+  | "cap"
+  | "curr"
+  | "dial"
+  | "tld"
+  | "drive"
+  | "sub"
+  | "us"
+  | "ac"
+  | "bones"
+  | "muscles";
 
 type CardKind =
   | "atlas"
@@ -90,6 +120,8 @@ type CardKind =
   | "sub"
   | "us"
   | "ac"
+  | "bones"
+  | "muscles"
   | "profile";
 
 function fisherYates<T>(arr: T[]): T[] {
@@ -153,6 +185,8 @@ export class WorldQuizApp {
   private geoCtrl: GeoFactsController;
   private usCtrl: UsStatesController;
   private acCtrl: AreaCodesController;
+  private bonesCtrl: BonesController;
+  private musclesCtrl: MusclesController;
   private duelCtrl: DuelController;
 
   private accountUnsub: (() => void) | null = null;
@@ -215,6 +249,14 @@ export class WorldQuizApp {
           if (req.kind === "lesson") this.acCtrl.startLessonTest(req.lesson, returnToLearn);
           else this.acCtrl.startRegionTest(req.regionId, returnToLearn);
           this.show("ac");
+        } else if (req.topic === "bones") {
+          if (req.kind === "lesson") this.bonesCtrl.startLessonTest(req.lesson, returnToLearn);
+          else this.bonesCtrl.startRegionTest(req.regionId, returnToLearn);
+          this.show("bones");
+        } else if (req.topic === "muscles") {
+          if (req.kind === "lesson") this.musclesCtrl.startLessonTest(req.lesson, returnToLearn);
+          else this.musclesCtrl.startRegionTest(req.regionId, returnToLearn);
+          this.show("muscles");
         }
       },
       onStartFinalQuiz: (topic) => this.launchFinalQuizForTopic(topic),
@@ -280,6 +322,12 @@ export class WorldQuizApp {
     this.acCtrl = new AreaCodesController(this.screens.ac, () => this.lang, this.mascot);
     this.acCtrl.setQuizHeaderRenderer((host) => this.renderQuizSwitcher(host, "ac"));
 
+    this.bonesCtrl = new BonesController(this.screens.bones, () => this.lang, this.mascot);
+    this.bonesCtrl.setQuizHeaderRenderer((host) => this.renderQuizSwitcher(host, "bones"));
+
+    this.musclesCtrl = new MusclesController(this.screens.muscles, () => this.lang, this.mascot);
+    this.musclesCtrl.setQuizHeaderRenderer((host) => this.renderQuizSwitcher(host, "muscles"));
+
     this.duelCtrl = new DuelController(this.screens.duel, {
       getLang: () => this.lang,
       getMapStyle: () => this.mapStyle,
@@ -332,6 +380,8 @@ export class WorldQuizApp {
     this.abortAllQuizzes();
     this.duelCtrl.destroy();
     this.learnCtrl.destroyMap();
+    this.bonesCtrl.destroyViewport();
+    this.musclesCtrl.destroyViewport();
     this.atlasCtrl.destroyMap();
     this.mascot.destroy();
     this.accountUnsub?.();
@@ -373,6 +423,8 @@ export class WorldQuizApp {
       "geo",
       "us",
       "ac",
+      "bones",
+      "muscles",
       "duel",
     ];
     this.screens = {} as Record<ScreenId, HTMLDivElement>;
@@ -395,6 +447,8 @@ export class WorldQuizApp {
     const geoRunning = this.currentScreen === "geo" && this.geoCtrl.isRunning();
     const usRunning = this.currentScreen === "us" && this.usCtrl.isRunning();
     const acRunning = this.currentScreen === "ac" && this.acCtrl.isRunning();
+    const bonesRunning = this.currentScreen === "bones" && this.bonesCtrl.isRunning();
+    const musclesRunning = this.currentScreen === "muscles" && this.musclesCtrl.isRunning();
     const duelRunning = this.currentScreen === "duel" && this.duelCtrl.isRunning();
     return (
       countryRunning ||
@@ -404,6 +458,8 @@ export class WorldQuizApp {
       geoRunning ||
       usRunning ||
       acRunning ||
+      bonesRunning ||
+      musclesRunning ||
       duelRunning
     );
   }
@@ -466,6 +522,8 @@ export class WorldQuizApp {
     this.geoCtrl.abortRun();
     this.usCtrl.abortRun();
     this.acCtrl.abortRun();
+    this.bonesCtrl.abortRun();
+    this.musclesCtrl.abortRun();
     if (includeDuel) this.duelCtrl.abortRun();
   }
 
@@ -523,6 +581,8 @@ export class WorldQuizApp {
       this.findMapView = null;
     }
     if (id !== "learn") this.learnCtrl.destroyMap();
+    if (id !== "bones") this.bonesCtrl.destroyViewport();
+    if (id !== "muscles") this.musclesCtrl.destroyViewport();
     if (id !== "atlas") this.atlasCtrl.destroyMap();
     if (id !== "duel") this.duelCtrl.onLeave();
 
@@ -562,6 +622,12 @@ export class WorldQuizApp {
     } else if (id === "ac") {
       this.mascot.say("hub");
       this.acCtrl.render();
+    } else if (id === "bones") {
+      this.mascot.say("hub");
+      this.bonesCtrl.render();
+    } else if (id === "muscles") {
+      this.mascot.say("hub");
+      this.musclesCtrl.render();
     } else if (id === "more") {
       this.show("cap");
       return;
@@ -584,6 +650,8 @@ export class WorldQuizApp {
     else if (this.currentScreen === "geo") this.geoCtrl.render();
     else if (this.currentScreen === "us") this.usCtrl.render();
     else if (this.currentScreen === "ac") this.acCtrl.render();
+    else if (this.currentScreen === "bones") this.bonesCtrl.render();
+    else if (this.currentScreen === "muscles") this.musclesCtrl.render();
   }
 
   private openQuizCategory(cat: QuizCategory): void {
@@ -609,9 +677,15 @@ export class WorldQuizApp {
     } else if (cat === "us") {
       this.usCtrl.openQuickQuiz();
       this.show("us");
-    } else {
+    } else if (cat === "ac") {
       this.acCtrl.openQuickQuiz();
       this.show("ac");
+    } else if (cat === "bones") {
+      this.bonesCtrl.openQuickQuiz();
+      this.show("bones");
+    } else {
+      this.musclesCtrl.openQuickQuiz();
+      this.show("muscles");
     }
   }
 
@@ -652,9 +726,15 @@ export class WorldQuizApp {
     } else if (topic === "us") {
       this.usCtrl.startFinalQuiz(returnToLearn);
       this.show("us");
-    } else {
+    } else if (topic === "ac") {
       this.acCtrl.startFinalQuiz(returnToLearn);
       this.show("ac");
+    } else if (topic === "bones") {
+      this.bonesCtrl.startFinalQuiz(returnToLearn);
+      this.show("bones");
+    } else {
+      this.musclesCtrl.startFinalQuiz(returnToLearn);
+      this.show("muscles");
     }
   }
 
@@ -672,6 +752,8 @@ export class WorldQuizApp {
       ["sub", t("quizTypeSubregions", this.lang)],
       ["us", t("quizTypeUsStates", this.lang)],
       ["ac", t("quizTypeAreaCodes", this.lang)],
+      ["bones", t("quizTypeBones", this.lang)],
+      ["muscles", t("quizTypeMuscles", this.lang)],
     ];
     for (const [cat, label] of items) {
       const isAct = active === cat;
@@ -749,7 +831,9 @@ export class WorldQuizApp {
       this.currentScreen === "dial" ||
       this.currentScreen === "geo" ||
       this.currentScreen === "us" ||
-      this.currentScreen === "ac";
+      this.currentScreen === "ac" ||
+      this.currentScreen === "bones" ||
+      this.currentScreen === "muscles";
 
     const items = [
       {
@@ -881,6 +965,10 @@ export class WorldQuizApp {
         return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
       case "ac":
         return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 9h2M14 9h2M8 13h2M14 13h2M8 17h8"/></svg>`;
+      case "bones":
+        return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10c.7-.7 1.69 0 2.5 0a2.5 2.5 0 1 0 0-5 .5.5 0 0 1-.5-.5 2.5 2.5 0 1 0-5 0c0 .81.7 1.8 0 2.5l-7 7c-.7.7-1.69 0-2.5 0a2.5 2.5 0 0 0 0 5c.28 0 .5.22.5.5a2.5 2.5 0 1 0 5 0c0-.81-.7-1.8 0-2.5Z"/></svg>`;
+      case "muscles":
+        return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12.4 3.5a2.5 2.5 0 0 1 3.4 1.1l1.2 2.4c.5 1 .2 2.2-.7 2.8l-1.3.9c2.5.7 4.4 2.8 4.4 5.4a4.9 4.9 0 0 1-5 4.9H7.5A3.5 3.5 0 0 1 4 17.5V11c0-2.8 1.6-5.2 4-6.4L9.2 4a2.5 2.5 0 0 1 3.2-.5Z"/><path d="M8.5 15.5c1.5-1.5 4.2-1.5 5.8-.2"/></svg>`;
       case "profile":
         return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg>`;
     }
@@ -900,7 +988,14 @@ export class WorldQuizApp {
     const titleTxt = document.createElement("span");
     titleTxt.textContent = t("welcomeTitle", this.lang);
     h1.append(iconHolder.firstElementChild || iconHolder, titleTxt);
-    titleWrap.appendChild(h1);
+
+    const sub = document.createElement("div");
+    sub.className = "welcome-subtitle";
+    sub.textContent =
+      this.lang === "ja"
+        ? "世界地図・国旗・首都・通貨・米国州・人体解剖図をひとつのスタジオで学習"
+        : "World Geography · Flags & Capitals · U.S. States · Human Anatomy";
+    titleWrap.append(h1, sub);
 
     const langToggle = document.createElement("div");
     langToggle.className = "seg-bar seg-pill shrink-0";
@@ -956,8 +1051,13 @@ export class WorldQuizApp {
     const doneSubLessons = LESSONS.filter((l) => geoLearn.lessons[`sub:${l.id}`]?.passed).length;
     const usLearn = getUsStatesLearn();
     const doneUsLessons = US_STATE_LESSONS.filter((l) => usLearn.lessons[l.id]?.passed).length;
+    const bonesLearn = getBonesLearn();
+    const doneBonesLessons = BONE_LESSONS.filter((l) => bonesLearn.lessons[l.id]?.passed).length;
+    const musclesLearn = getMusclesLearn();
+    const doneMusclesLessons = MUSCLE_LESSONS.filter((l) => musclesLearn.lessons[l.id]?.passed).length;
 
     const cardsData: {
+      kind: CourseVisualKind;
       icon: string;
       title: string;
       desc: string;
@@ -966,6 +1066,7 @@ export class WorldQuizApp {
       actions: { label: string; primary: boolean; onClick: () => void }[];
     }[] = [
       {
+        kind: "atlas",
         icon: this.cardSvg("atlas"),
         title: t("cardAtlasTitle", this.lang),
         desc: t("cardAtlasDesc", this.lang),
@@ -980,6 +1081,7 @@ export class WorldQuizApp {
         ],
       },
       {
+        kind: "duel",
         icon: this.cardSvg("duel"),
         title: t("cardDuelTitle", this.lang),
         desc: t("cardDuelDesc", this.lang),
@@ -994,6 +1096,7 @@ export class WorldQuizApp {
         ],
       },
       {
+        kind: "map",
         icon: this.cardSvg("map"),
         title: t("cardMapTitle", this.lang),
         desc: t("cardMapDesc", this.lang),
@@ -1015,6 +1118,7 @@ export class WorldQuizApp {
         ],
       },
       {
+        kind: "flag",
         icon: this.cardSvg("flag"),
         title: t("cardFlagTitle", this.lang),
         desc: t("cardFlagDesc", this.lang),
@@ -1036,6 +1140,7 @@ export class WorldQuizApp {
         ],
       },
       {
+        kind: "cap",
         icon: this.cardSvg("cap"),
         title: t("cardCapTitle", this.lang),
         desc: t("cardCapDesc", this.lang),
@@ -1057,6 +1162,7 @@ export class WorldQuizApp {
         ],
       },
       {
+        kind: "curr",
         icon: this.cardSvg("curr"),
         title: t("cardCurrTitle", this.lang),
         desc: t("cardCurrDesc", this.lang),
@@ -1078,6 +1184,7 @@ export class WorldQuizApp {
         ],
       },
       {
+        kind: "dial",
         icon: this.cardSvg("dial"),
         title: t("cardDialTitle", this.lang),
         desc: t("cardDialDesc", this.lang),
@@ -1099,6 +1206,7 @@ export class WorldQuizApp {
         ],
       },
       {
+        kind: "tld",
         icon: this.cardSvg("tld"),
         title: t("cardTldTitle", this.lang),
         desc: t("cardTldDesc", this.lang),
@@ -1120,6 +1228,7 @@ export class WorldQuizApp {
         ],
       },
       {
+        kind: "drive",
         icon: this.cardSvg("drive"),
         title: t("cardDriveTitle", this.lang),
         desc: t("cardDriveDesc", this.lang),
@@ -1141,6 +1250,7 @@ export class WorldQuizApp {
         ],
       },
       {
+        kind: "sub",
         icon: this.cardSvg("sub"),
         title: t("cardSubTitle", this.lang),
         desc: t("cardSubDesc", this.lang),
@@ -1162,6 +1272,7 @@ export class WorldQuizApp {
         ],
       },
       {
+        kind: "us",
         icon: this.cardSvg("us"),
         title: t("cardUsTitle", this.lang),
         desc: t("cardUsDesc", this.lang),
@@ -1183,6 +1294,7 @@ export class WorldQuizApp {
         ],
       },
       {
+        kind: "ac",
         icon: this.cardSvg("ac"),
         title: t("cardAcTitle", this.lang),
         desc: t("cardAcDesc", this.lang),
@@ -1204,6 +1316,51 @@ export class WorldQuizApp {
         ],
       },
       {
+        kind: "bones",
+        icon: this.cardSvg("bones"),
+        title: t("cardBonesTitle", this.lang),
+        desc: t("cardBonesDesc", this.lang),
+        progress: { done: doneBonesLessons, total: BONE_LESSONS.length },
+        actions: [
+          {
+            label: t("btnQuiz", this.lang),
+            primary: true,
+            onClick: () => this.openQuizCategory("bones"),
+          },
+          {
+            label: t("btnLearn", this.lang),
+            primary: false,
+            onClick: () => {
+              this.learnCtrl.setTopic("bones");
+              this.show("learn");
+            },
+          },
+        ],
+      },
+      {
+        kind: "muscles",
+        icon: this.cardSvg("muscles"),
+        title: t("cardMusclesTitle", this.lang),
+        desc: t("cardMusclesDesc", this.lang),
+        progress: { done: doneMusclesLessons, total: MUSCLE_LESSONS.length },
+        actions: [
+          {
+            label: t("btnQuiz", this.lang),
+            primary: true,
+            onClick: () => this.openQuizCategory("muscles"),
+          },
+          {
+            label: t("btnLearn", this.lang),
+            primary: false,
+            onClick: () => {
+              this.learnCtrl.setTopic("muscles");
+              this.show("learn");
+            },
+          },
+        ],
+      },
+      {
+        kind: "profile",
         icon: this.cardSvg("profile"),
         title: t("cardProfileTitle", this.lang),
         desc: t("cardProfileDesc", this.lang),
@@ -1219,11 +1376,18 @@ export class WorldQuizApp {
       },
     ];
 
-    const grid = document.createElement("div");
-    grid.className = "grid-2";
-    for (const c of cardsData) {
+    const featuredCards = cardsData.filter((c) => c.featured);
+    const regularCards = cardsData.filter((c) => !c.featured);
+
+    const buildCardEl = (c: (typeof cardsData)[number]) => {
       const card = document.createElement("div");
-      card.className = `welcome-card ${c.featured ? "welcome-card-featured" : ""}`;
+      card.className = `welcome-card ${c.featured ? "welcome-card-featured-pair" : ""}`;
+
+      card.appendChild(buildWelcomeVisual(c.kind, this.lang));
+
+      const bodyShell = document.createElement("div");
+      bodyShell.className = "welcome-card-body";
+
       const top = document.createElement("div");
       top.className = "welcome-card-top";
       const tile = document.createElement("div");
@@ -1237,7 +1401,7 @@ export class WorldQuizApp {
       p.textContent = c.desc;
       bodyWrap.append(h3, p);
       top.append(tile, bodyWrap);
-      card.appendChild(top);
+      bodyShell.appendChild(top);
 
       if (c.progress && c.progress.done > 0) {
         const pWrap = document.createElement("div");
@@ -1255,7 +1419,7 @@ export class WorldQuizApp {
         fill.style.width = `${pct}%`;
         track.appendChild(fill);
         pWrap.append(pLbl, track);
-        card.appendChild(pWrap);
+        bodyShell.appendChild(pWrap);
       }
 
       const actRow = document.createElement("div");
@@ -1268,8 +1432,22 @@ export class WorldQuizApp {
         b.addEventListener("click", a.onClick);
         actRow.appendChild(b);
       }
-      card.appendChild(actRow);
-      grid.appendChild(card);
+      bodyShell.appendChild(actRow);
+      card.appendChild(bodyShell);
+      return card;
+    };
+
+    if (featuredCards.length > 0) {
+      const featRow = document.createElement("div");
+      featRow.className = "grid-2 mb-4";
+      for (const c of featuredCards) featRow.appendChild(buildCardEl(c));
+      el.appendChild(featRow);
+    }
+
+    const grid = document.createElement("div");
+    grid.className = "grid-2";
+    for (const c of regularCards) {
+      grid.appendChild(buildCardEl(c));
     }
     el.appendChild(grid);
   }
@@ -1643,14 +1821,12 @@ export class WorldQuizApp {
     updateCountSummary();
   }
 
-  private buildCountryMcChoices(target: Country): string[] {
+  private buildCountryMcChoices(target: Country, mode: "map" | "flag" = "map"): string[] {
     const active = getActiveCountries(this.listMode);
-    const sameReg = fisherYates(
-      active.filter((o) => o.code !== target.code && o.region === target.region)
-    );
-    const otherReg = fisherYates(
-      active.filter((o) => o.code !== target.code && o.region !== target.region)
-    );
+    const isExcluded = (o: Country) =>
+      o.code === target.code || (mode === "flag" && areFlagsInterchangeable(o.code, target.code));
+    const sameReg = fisherYates(active.filter((o) => !isExcluded(o) && o.region === target.region));
+    const otherReg = fisherYates(active.filter((o) => !isExcluded(o) && o.region !== target.region));
     const distractors = [...sameReg, ...otherReg].slice(0, 3).map((o) => o.code);
     return fisherYates([target.code, ...distractors]);
   }
@@ -1685,7 +1861,8 @@ export class WorldQuizApp {
 
     this.quizCtx = ctx;
     this.quizOrder = list;
-    this.quizMcChoices = ctx.game === "mc" ? list.map((c) => this.buildCountryMcChoices(c)) : [];
+    this.quizMcChoices =
+      ctx.game === "mc" ? list.map((c) => this.buildCountryMcChoices(c, ctx.mode)) : [];
     this.quizIdx = 0;
     this.quizRows = [];
     this.quizDraft = "";
@@ -1801,7 +1978,8 @@ export class WorldQuizApp {
     mainBtns.className = "quiz-action-main";
 
     if (ctx.game === "mc") {
-      const choices = this.quizMcChoices[this.quizIdx] || this.buildCountryMcChoices(current);
+      const choices =
+        this.quizMcChoices[this.quizIdx] || this.buildCountryMcChoices(current, ctx.mode);
       const choiceGrid = document.createElement("div");
       choiceGrid.className = "grid-2 mb-4";
       choices.forEach((chCode, chIdx) => {
@@ -1824,7 +2002,10 @@ export class WorldQuizApp {
             country: current,
             given: chLabel,
             givenCode: ch.code,
-            ok: ch.code === current.code,
+            ok:
+              ctx.mode === "flag"
+                ? areFlagsInterchangeable(ch.code, current.code)
+                : ch.code === current.code,
             attempted: true,
             ms,
           });
@@ -1847,7 +2028,11 @@ export class WorldQuizApp {
 
       const submitTyped = () => {
         const given = input.value.trim();
-        const ok = given.length > 0 && isCorrect(given, current, this.lang);
+        const ok =
+          given.length > 0 &&
+          (ctx.mode === "flag"
+            ? isFlagCorrect(given, current, this.lang)
+            : isCorrect(given, current, this.lang));
         const ms = performance.now() - this.questionStartMs;
         this.pushAnswer({
           country: current,
@@ -2144,11 +2329,14 @@ export class WorldQuizApp {
   private finishNowWithDraft(draft: string): void {
     if (draft && this.quizIdx < this.quizOrder.length) {
       const current = this.quizOrder[this.quizIdx];
+      const isFlag = this.quizCtx?.mode === "flag";
       this.quizRows.push({
         country: current,
         given: draft,
         givenCode: guessCode(draft, this.lang),
-        ok: isCorrect(draft, current, this.lang),
+        ok: isFlag
+          ? isFlagCorrect(draft, current, this.lang)
+          : isCorrect(draft, current, this.lang),
         attempted: true,
         ms: performance.now() - this.questionStartMs,
       });

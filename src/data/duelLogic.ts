@@ -3,9 +3,12 @@ import { COUNTRY_BY_CODE, SUBS, getActiveCountries } from "./countries.ts";
 import { COUNTRY_FACTS } from "./countryFacts.ts";
 import { US_STATES, US_STATE_BY_ID } from "./usStates.ts";
 import {
+  areFlagsInterchangeable,
+  flagAnswerDisplayName,
   isAreaCodeStateCorrect,
   isCapitalCorrect,
   isCorrect,
+  isFlagCorrect,
   levenshtein,
   norm,
   normJa,
@@ -275,6 +278,7 @@ function buildSingleDuelRound(
 
       for (const cand of [...sameReg, ...fallback]) {
         if (distractors.includes(cand.code)) continue;
+        if (kind === "flag" && areFlagsInterchangeable(cand.code, country.code)) continue;
         const cf = COUNTRY_FACTS[cand.code];
         if (kind === "curr" && f && cf) {
           if (cf.currencyCode === f.currencyCode || norm(cf.currencyEn) === norm(f.currencyEn)) {
@@ -497,7 +501,18 @@ export function validateRoundGuess(
   if (!country) return false;
   const facts = COUNTRY_FACTS[country.code];
 
-  if (kind === "flag" || kind === "map" || kind === "tld") {
+  if (kind === "flag") {
+    if (inputMode === "mc") {
+      return areFlagsInterchangeable(clean, country.code);
+    }
+    return (
+      isFlagCorrect(clean, country, lang) ||
+      isFlagCorrect(clean, country, "en") ||
+      isFlagCorrect(clean, country, "ja")
+    );
+  }
+
+  if (kind === "map" || kind === "tld") {
     if (inputMode === "mc") {
       return clean.toLowerCase() === country.code.toLowerCase();
     }
@@ -589,5 +604,6 @@ export function getRoundAnswerDisplay(kind: RoundKind, code: string, lang: Lang)
     const sub = SUBS.find((s) => s.id === c.subRegion);
     return `${cName} → ${sub ? sub[lang] : c.subRegion}`;
   }
+  if (kind === "flag") return flagAnswerDisplayName(c, lang);
   return cName;
 }

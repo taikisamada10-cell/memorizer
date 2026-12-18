@@ -1,6 +1,6 @@
-import { COUNTRIES, NATURAL_EARTH_ALIASES, REGION_LABELS, SUBS } from "./data/countries.ts";
+import { COUNTRIES, COUNTRY_BY_CODE, NATURAL_EARTH_ALIASES, REGION_LABELS, SUBS } from "./data/countries.ts";
 import { AC_STATES } from "./data/areaCodes.ts";
-import type { AreaCodeState, Country, Lang, RegionId } from "./types.ts";
+import type { AnatomyItem, AreaCodeState, Country, Lang, RegionId } from "./types.ts";
 
 export function norm(s: string): string {
   let out = s
@@ -99,6 +99,42 @@ export function isCorrect(input: string, country: Country, lang: Lang): boolean 
     }
   }
   return false;
+}
+
+const INTERCHANGEABLE_FLAG_GROUPS: string[][] = [["ro", "td"]];
+
+export function getInterchangeableFlagCodes(code: string): string[] {
+  const low = code.toLowerCase();
+  const group = INTERCHANGEABLE_FLAG_GROUPS.find((g) => g.includes(low));
+  return group ? [...group] : [low];
+}
+
+export function areFlagsInterchangeable(codeA: string, codeB: string): boolean {
+  const a = codeA.toLowerCase();
+  const b = codeB.toLowerCase();
+  if (a === b) return true;
+  return INTERCHANGEABLE_FLAG_GROUPS.some((g) => g.includes(a) && g.includes(b));
+}
+
+export function isFlagCorrect(input: string, country: Country, lang: Lang): boolean {
+  if (isCorrect(input, country, lang)) return true;
+  for (const altCode of getInterchangeableFlagCodes(country.code)) {
+    if (altCode === country.code) continue;
+    const alt = COUNTRY_BY_CODE[altCode];
+    if (alt && isCorrect(input, alt, lang)) return true;
+  }
+  return false;
+}
+
+export function flagAnswerDisplayName(country: Country, lang: Lang): string {
+  const codes = getInterchangeableFlagCodes(country.code);
+  if (codes.length <= 1) return countryDisplayName(country, lang);
+  const ordered = [country.code, ...codes.filter((c) => c !== country.code)];
+  return ordered
+    .map((c) => COUNTRY_BY_CODE[c])
+    .filter((c): c is Country => Boolean(c))
+    .map((c) => countryDisplayName(c, lang))
+    .join(" / ");
 }
 
 export function guessCode(text: string, lang: Lang): string | null {
@@ -207,6 +243,35 @@ export function parseAreaCodeInput(input: string): string {
   let digits = input.replace(/\D/g, "");
   if (digits.length === 4 && digits.startsWith("1")) digits = digits.slice(1);
   return digits;
+}
+
+export function isAnatomyAnswerCorrect(
+  input: string,
+  item: AnatomyItem,
+  _lang: Lang
+): boolean {
+  const raw = input.trim();
+  if (!raw) return false;
+  if (hasJapaneseChars(raw)) {
+    const q = normJa(raw);
+    if (!q) return false;
+    const jaAccepted = [item.ja, ...item.jaAlts]
+      .map(normJa)
+      .filter(Boolean);
+    return jaAccepted.includes(q);
+  }
+  const q = norm(raw);
+  if (!q) return false;
+  const enAccepted = [item.name, ...item.alts, item.commonEn]
+    .map(norm)
+    .filter(Boolean);
+  if (enAccepted.includes(q)) return true;
+  if (q.length >= 5) {
+    for (const cand of enAccepted) {
+      if (cand.length >= 5 && levenshtein(q, cand) <= 1) return true;
+    }
+  }
+  return false;
 }
 
 export function countryDisplayName(c: Country, lang: Lang): string {
@@ -667,6 +732,23 @@ export const T: Record<Lang, Dict> = {
     accNetlifyLocalToggle: "Or use offline browser account (no Netlify server required)",
     accNetlifyUnavailable: "Netlify Identity endpoint (/.netlify/identity) is only active when deployed on Netlify with Identity enabled. Use an offline browser account below for local preview.",
     accNetlifyBadge: "Netlify Identity",
+    accGoogleBtn: "Continue with Google",
+    accOrDivider: "or use username & password",
+    accSignedInGoogleAs: "Signed in with Google as {username}",
+    accProviderGoogle: "Google Cloud Sync",
+    accProviderServer: "Netlify Server Sync",
+    accErrPopupBlocked: "Pop-up was blocked by your browser. Please allow pop-ups for this site and retry.",
+    accErrGoogle: "Google sign-in could not be completed. Please try again.",
+    anat3dMode: "3D Model",
+    anat2dMode: "2D Diagram",
+    anat3dAnterior: "Front",
+    anat3dPosterior: "Back",
+    anat3dSide: "Side",
+    anat3dReset: "Reset",
+    anat3dInnerBones: "Inner Skeleton",
+    anat3dLoading: "Loading 3D anatomical mesh…",
+    anat3dHint: "Drag to rotate · Scroll to zoom · Click any highlighted structure",
+    anat3dAttribution: "3D Model: BodyParts3D © DBCLS (CC BY-SA 2.1 Japan)",
     cardDuelTitle: "Live Speed Duel",
     cardDuelDesc: "1v1 or group race across Flags, Map, Capitals, Currencies, Calling, Languages, Domains, US States & Area Codes",
     btnDuelOpen: "Duel Arena",
@@ -857,6 +939,39 @@ export const T: Record<Lang, Dict> = {
     learnScrambleDoneTitle: "Spell It complete!",
     learnScrambleDoneDesc: "Solved {ok}/{total} items.",
     learnNewSet: "New practice set",
+    quizTypeBones: "Bones",
+    quizTypeMuscles: "Muscles",
+    cardBonesTitle: "Bones",
+    cardBonesDesc: "Explore 30 major human bones on interactive front & back diagrams and test yourself.",
+    cardMusclesTitle: "Muscles",
+    cardMusclesDesc: "Learn 30 key skeletal muscles, their functions, and pinpoint them on diagrams.",
+    learnTopicBones: "Bones",
+    learnTopicMuscles: "Muscles",
+    learnBonesTitle: "Human Skeletal System",
+    learnMusclesTitle: "Human Muscular System",
+    learnAnatomySub: "{lessons} structured lessons · {items} structures",
+    learnLessonBones: "{n} bones",
+    learnLessonMuscles: "{n} muscles",
+    learnAnatomyClickHint: "Tap a structure on the diagram or a row below to inspect its role and memory tip.",
+    learnAnatomyHideAnswers: "Hide names & clues (self-test)",
+    bonesTitle: "Bones Quiz",
+    musclesTitle: "Muscles Quiz",
+    bonesSelected: "{n} bones selected",
+    musclesSelected: "{n} muscles selected",
+    bonesResetBtn: "Reset bones progress",
+    musclesResetBtn: "Reset muscles progress",
+    bonesResetConfirm: "Reset all Bones lessons, regions, and bone accuracy stats?",
+    musclesResetConfirm: "Reset all Muscles lessons, regions, and muscle accuracy stats?",
+    anatDirDiag2Name: "Highlighted diagram → Name",
+    anatDirFn2Name: "Function & clue → Name",
+    anatFmtClick: "Click on diagram",
+    anatPromptDiag: "Name the highlighted structure:",
+    anatPromptFn: "Which structure matches this description?",
+    anatClickPrompt: "Click on the diagram: {name}",
+    anatInputPhBones: "Type bone name (e.g. Femur or Thigh bone)…",
+    anatInputPhMuscles: "Type muscle name (e.g. Deltoid)…",
+    anatRoleClue: "Role: {fn}",
+    anatCommonAlso: "Common name: {common}",
   },
   ja: {
     appTitle: "Georize",
@@ -1292,6 +1407,23 @@ export const T: Record<Lang, Dict> = {
     accNetlifyLocalToggle: "またはオフラインのブラウザアカウントを使う",
     accNetlifyUnavailable: "Netlify Identity (/.netlify/identity) はNetlifyへデプロイしIdentityを有効化すると動作します。プレビュー環境では下のブラウザアカウントをご利用ください。",
     accNetlifyBadge: "Netlify Identity",
+    accGoogleBtn: "Googleでログイン",
+    accOrDivider: "またはユーザー名で登録・ログイン",
+    accSignedInGoogleAs: "Googleアカウント（{username}）でログイン中",
+    accProviderGoogle: "Google クラウド同期",
+    accProviderServer: "Netlify サーバー同期",
+    accErrPopupBlocked: "ブラウザでポップアップがブロックされました。ポップアップを許可して再試行してください。",
+    accErrGoogle: "Googleログインを完了できませんでした。もう一度お試しください。",
+    anat3dMode: "3Dモデル",
+    anat2dMode: "2D図解",
+    anat3dAnterior: "前面",
+    anat3dPosterior: "後面",
+    anat3dSide: "側面",
+    anat3dReset: "リセット",
+    anat3dInnerBones: "内部の骨格",
+    anat3dLoading: "3D解剖モデルを読み込み中…",
+    anat3dHint: "ドラッグで回転 · スクロールで拡大 · クリックで詳細表示",
+    anat3dAttribution: "3Dモデル出典: BodyParts3D © DBCLS (CC BY-SA 2.1 Japan)",
     cardDuelTitle: "リアルタイム早押し対戦",
     cardDuelDesc: "国旗・世界地図・首都・通貨・電話番号・言語・ドメイン・米国の州都＆市外局番まで全ジャンル対応",
     btnDuelOpen: "対戦ロビーへ",
@@ -1482,6 +1614,39 @@ export const T: Record<Lang, Dict> = {
     learnScrambleDoneTitle: "つづり練習完了！",
     learnScrambleDoneDesc: "{total} 問中 {ok} 問をクリアしました。",
     learnNewSet: "新しいセット",
+    quizTypeBones: "骨格（骨）",
+    quizTypeMuscles: "筋肉",
+    cardBonesTitle: "骨格（骨）",
+    cardBonesDesc: "前面・後面の骨格図で人体の主要な30の骨を学び、クイズで定着させます。",
+    cardMusclesTitle: "筋肉",
+    cardMusclesDesc: "主要な30の骨格筋の位置と働きを図解で学び、クイズで確認します。",
+    learnTopicBones: "骨格（骨）",
+    learnTopicMuscles: "筋肉",
+    learnBonesTitle: "人体の骨格システム",
+    learnMusclesTitle: "人体の筋肉システム",
+    learnAnatomySub: "{lessons}レッスン · {items}部位",
+    learnLessonBones: "{n}の骨",
+    learnLessonMuscles: "{n}の筋肉",
+    learnAnatomyClickHint: "図の部位または下のリストをクリックすると、働きと覚え方が表示されます。",
+    learnAnatomyHideAnswers: "名称・解説を隠してセルフチェック",
+    bonesTitle: "人体の骨クイズ",
+    musclesTitle: "人体の筋肉クイズ",
+    bonesSelected: "{n}個の骨を選択中",
+    musclesSelected: "{n}個の筋肉を選択中",
+    bonesResetBtn: "骨コースの進捗をリセット",
+    musclesResetBtn: "筋肉コースの進捗をリセット",
+    bonesResetConfirm: "骨コースのレッスン・地域クリア記録・正答率をすべてリセットしますか？",
+    musclesResetConfirm: "筋肉コースのレッスン・地域クリア記録・正答率をすべてリセットしますか？",
+    anatDirDiag2Name: "図のハイライト部位 → 名称",
+    anatDirFn2Name: "働き・特徴 → 名称",
+    anatFmtClick: "図をクリック",
+    anatPromptDiag: "ハイライトされている部位の名称は？",
+    anatPromptFn: "この働き・特徴を持つ部位はどれ？",
+    anatClickPrompt: "図上で「{name}」をクリックしてください",
+    anatInputPhBones: "骨の名前を入力（例: 大腿骨）…",
+    anatInputPhMuscles: "筋肉の名前を入力（例: 三角筋）…",
+    anatRoleClue: "働き: {fn}",
+    anatCommonAlso: "一般名: {common}",
   },
 };
 

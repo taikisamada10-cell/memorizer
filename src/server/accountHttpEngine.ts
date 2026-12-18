@@ -115,6 +115,10 @@ function sanitizeDataInput(raw: unknown): Partial<ProfileDataBundle> {
     "usStats",
     "acLearn",
     "acStats",
+    "bonesLearn",
+    "bonesStats",
+    "musclesLearn",
+    "musclesStats",
     "duelStats",
   ];
   const out: Record<string, unknown> = {};

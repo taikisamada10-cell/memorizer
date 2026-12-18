@@ -11,18 +11,22 @@ import {
   sanitizeCharacterConfig,
 } from "./avatarCharacter";
 import { AC_REGIONS } from "./data/areaCodes";
+import { BONE_REGIONS } from "./data/bones";
+import { MUSCLE_REGIONS } from "./data/muscles";
 import { US_STATE_REGIONS } from "./data/usStates";
 import { t } from "./i18n";
 import {
   ALL_REGIONS,
   getActiveProfileMeta,
   getAreaCodeLearn,
+  getBonesLearn,
   getCapitalsLearn,
   getCurrencyLearn,
   getDialLangLearn,
   getFlagLearnProgress,
   getGeoFactsLearn,
   getLearnProgress,
+  getMusclesLearn,
   getUsStatesLearn,
   updateActiveProfileMeta,
 } from "./storage";
@@ -59,6 +63,12 @@ export function getUnlockedCosmeticsSet(): Set<CourseCosmeticId> {
 
   const acLearn = getAreaCodeLearn();
   if (AC_REGIONS.every((r) => acLearn.regions[r.id]?.passed)) unlocked.add("ac");
+
+  const bonesLearn = getBonesLearn();
+  if (BONE_REGIONS.every((r) => bonesLearn.regions[r.id]?.passed)) unlocked.add("bones");
+
+  const musclesLearn = getMusclesLearn();
+  if (MUSCLE_REGIONS.every((r) => musclesLearn.regions[r.id]?.passed)) unlocked.add("muscles");
 
   return unlocked;
 }

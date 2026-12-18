@@ -1,6 +1,7 @@
 import {
   clearAccountError,
   getAccountState,
+  signInWithGoogle,
   signInWithUsername,
   signOutAccount,
   signUpWithUsername,
@@ -10,6 +11,41 @@ import {
 import { t } from "../i18n";
 import { getStoredLang } from "../storage";
 import type { Lang } from "../types";
+
+export function buildGoogleSignInButton(
+  label: string,
+  disabled: boolean,
+  onClick: () => void
+): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn-google-signin";
+  btn.disabled = disabled;
+
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "18");
+  svg.setAttribute("height", "18");
+  svg.setAttribute("aria-hidden", "true");
+  const paths: [string, string][] = [
+    ["#4285F4", "M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3.02h3.88c2.27-2.09 3.54-5.17 3.54-8.89z"],
+    ["#34A853", "M12 24c3.24 0 5.95-1.07 7.94-2.9l-3.88-3.02c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.12A12 12 0 0 0 12 24z"],
+    ["#FBBC05", "M5.28 14.28A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.56.38-2.28V6.6H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.4l4-3.12z"],
+    ["#EA4335", "M12 4.77c1.76 0 3.34.61 4.58 1.8l3.43-3.43C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.6l4 3.12C6.23 6.88 8.88 4.77 12 4.77z"],
+  ];
+  for (const [fill, d] of paths) {
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p.setAttribute("fill", fill);
+    p.setAttribute("d", d);
+    svg.appendChild(p);
+  }
+
+  const sp = document.createElement("span");
+  sp.textContent = label;
+  btn.append(svg, sp);
+  btn.addEventListener("click", onClick);
+  return btn;
+}
 
 export function openAuthDialog(
   initialLang: Lang,
@@ -67,8 +103,18 @@ export function openAuthDialog(
       box.className = "glass-panel space-y-3";
       const who = document.createElement("div");
       who.className = "font-bold text-base";
-      who.textContent = t("accSignedInAs", lang, { username: accountState.username });
+      who.textContent =
+        accountState.providerId === "google"
+          ? t("accSignedInGoogleAs", lang, { username: accountState.username })
+          : t("accSignedInAs", lang, { username: accountState.username });
       box.appendChild(who);
+
+      if (accountState.email) {
+        const em = document.createElement("div");
+        em.className = "text-xs text-[var(--muted)]";
+        em.textContent = accountState.email;
+        box.appendChild(em);
+      }
 
       if (accountState.lastSyncedAt) {
         const tm = document.createElement("div");
@@ -122,6 +168,22 @@ export function openAuthDialog(
     lSub.className = "text-xs text-[var(--muted)] m-0 mb-3";
     lSub.textContent = t("accSubtitle", lang);
     card.append(lTitle, lSub);
+
+    const gBtn = buildGoogleSignInButton(t("accGoogleBtn", lang), accountState.syncing, async () => {
+      const res = await signInWithGoogle();
+      if (res.ok) {
+        onAuthChanged?.();
+        closeAndCleanup();
+      }
+    });
+    card.appendChild(gBtn);
+
+    const divider = document.createElement("div");
+    divider.className = "auth-divider";
+    const divSpan = document.createElement("span");
+    divSpan.textContent = t("accOrDivider", lang);
+    divider.appendChild(divSpan);
+    card.appendChild(divider);
 
     const tabs = document.createElement("div");
     tabs.className = "seg-bar seg-pill seg-full mb-3";

@@ -1,4 +1,24 @@
 import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from "firebase/auth";
+import {
+  doc,
+  getDoc,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from "firebase/firestore";
+import {
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+} from "./firebase";
+import {
   applyCloudProfileBundle,
   captureCurrentProfileData,
   getActiveProfileMeta,
@@ -28,6 +48,7 @@ const listeners = new Set<(s: AccountState) => void>();
 let onDataLoadedCallback: (() => void) | null = null;
 let initialized = false;
 let unsubStorage: (() => void) | null = null;
+let unsubFirebaseAuth: (() => void) | null = null;
 let syncDebounceTimer: number | null = null;
 let pageHideListener: (() => void) | null = null;
 
@@ -39,6 +60,8 @@ let state: AccountState = {
   status: "signed_out",
   uid: null,
   username: null,
+  email: null,
+  photoURL: null,
   providerId: null,
   syncing: false,
   lastSyncedAt: null,
@@ -86,7 +109,7 @@ function buildCurrentMeta(fallbackName: string): Partial<ProfileMeta> {
       ? fallbackName
       : activeMeta.name;
   return {
-    name: cleanName,
+    name: cleanName.slice(0, 32),
     avatar: activeMeta.avatar || "🌍",
     character: activeMeta.character,
     homeCode: activeMeta.homeCode || "",
@@ -173,6 +196,8 @@ function applySignedInResponse(res: AccountApiResponse): void {
     status: "signed_in",
     uid,
     username,
+    email: null,
+    photoURL: null,
     providerId: "server",
     syncing: false,
     lastSyncedAt: typeof res.updatedAt === "number" ? res.updatedAt : Date.now(),
@@ -182,10 +207,127 @@ function applySignedInResponse(res: AccountApiResponse): void {
   notify();
 }
 
+function sanitizeGoogleDisplayName(user: User): string {
+  const raw = user.displayName || user.email?.split("@")[0] || "Explorer";
+  const trimmed = raw.trim().slice(0, 48);
+  return trimmed || "Explorer";
+}
+
+function sanitizeFirestoreMeta(meta: Partial<ProfileMeta>): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    name: String(meta.name || "Explorer").slice(0, 32),
+    avatar: String(meta.avatar || "🌍").slice(0, 64),
+    homeCode: String(meta.homeCode || "").slice(0, 4),
+    bio: String(meta.bio || "").slice(0, 120),
+  };
+  if (meta.character && typeof meta.character === "object") {
+    out.character = meta.character;
+  }
+  return out;
+}
+
+async function handleGoogleUserSession(user: User): Promise<void> {
+  const uid = user.uid;
+  const displayName = sanitizeGoogleDisplayName(user);
+  const email = (user.email || "").trim().slice(0, 128);
+  const photoURL = (user.photoURL || "").trim().slice(0, 512);
+  const profilePath = `user_profiles/${uid}`;
+  const docRef = doc(db, "user_profiles", uid);
+
+  state = {
+    ...state,
+    syncing: true,
+    errorKey: null,
+  };
+  notify();
+
+  let snapData: Record<string, unknown> | null = null;
+  try {
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      snapData = snap.data() as Record<string, unknown>;
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, profilePath);
+  }
+
+  if (snapData) {
+    const remoteMeta =
+      snapData.meta && typeof snapData.meta === "object"
+        ? (snapData.meta as Partial<ProfileMeta>)
+        : { name: displayName.slice(0, 32) };
+    const cleanData = sanitizeDataBundle(snapData.data);
+    applyCloudProfileBundle(`google_${uid}`, remoteMeta, cleanData);
+  } else {
+    const { meta, data } = buildSyncPayload(displayName.slice(0, 32));
+    const cleanMeta = sanitizeFirestoreMeta(meta);
+    try {
+      await setDoc(docRef, {
+        uid,
+        displayName,
+        email,
+        photoURL,
+        meta: cleanMeta,
+        data: data as unknown as Record<string, unknown>,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, profilePath);
+    }
+    applyCloudProfileBundle(`google_${uid}`, meta, data);
+  }
+
+  state = {
+    status: "signed_in",
+    uid,
+    username: displayName,
+    email: email || null,
+    photoURL: photoURL || null,
+    providerId: "google",
+    syncing: false,
+    lastSyncedAt: Date.now(),
+    errorKey: null,
+  };
+  onDataLoadedCallback?.();
+  notify();
+}
+
+async function pushSyncToGoogleFirestore(): Promise<boolean> {
+  const user = auth.currentUser;
+  if (state.status !== "signed_in" || state.providerId !== "google" || !user) {
+    return false;
+  }
+
+  const displayName = sanitizeGoogleDisplayName(user);
+  const email = (user.email || "").trim().slice(0, 128);
+  const photoURL = (user.photoURL || "").trim().slice(0, 512);
+  const { meta, data } = buildSyncPayload(displayName.slice(0, 32));
+  const profilePath = `user_profiles/${user.uid}`;
+  const docRef = doc(db, "user_profiles", user.uid);
+
+  try {
+    await updateDoc(docRef, {
+      displayName,
+      email,
+      photoURL,
+      meta: sanitizeFirestoreMeta(meta),
+      data: data as unknown as Record<string, unknown>,
+      updatedAt: serverTimestamp(),
+    });
+    state.lastSyncedAt = Date.now();
+    state.errorKey = null;
+    pendingSync = false;
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, profilePath);
+  }
+}
+
 async function restoreSessionFromServer(): Promise<void> {
-  if (state.status === "signed_in") return;
+  if (state.status === "signed_in" || auth.currentUser) return;
   const { ok, data } = await callAccountApi("GET", undefined, "?action=session");
-  if ((state.status as string) === "signed_in") return;
+  if ((state.status as string) === "signed_in" || auth.currentUser) return;
   if (!ok || !data.ok || !data.signedIn || !data.username) {
     return;
   }
@@ -193,7 +335,9 @@ async function restoreSessionFromServer(): Promise<void> {
 }
 
 async function pushSyncToServer(keepalive = false): Promise<boolean> {
-  if (state.status !== "signed_in" || !state.username) return false;
+  if (state.status !== "signed_in" || state.providerId !== "server" || !state.username) {
+    return false;
+  }
 
   const { meta, data } = buildSyncPayload(state.username);
   if (keepalive) {
@@ -226,6 +370,8 @@ async function pushSyncToServer(keepalive = false): Promise<boolean> {
       status: "signed_out",
       uid: null,
       username: null,
+      email: null,
+      photoURL: null,
       providerId: null,
       syncing: false,
       lastSyncedAt: null,
@@ -238,16 +384,17 @@ async function pushSyncToServer(keepalive = false): Promise<boolean> {
   return false;
 }
 
-function scheduleServerSync(): void {
-  if (state.status !== "signed_in" || !state.username) return;
+function scheduleCloudSync(): void {
+  if (state.status !== "signed_in") return;
   pendingSync = true;
   if (syncDebounceTimer !== null) {
     window.clearTimeout(syncDebounceTimer);
   }
+  const delayMs = state.providerId === "google" ? 1100 : 750;
   syncDebounceTimer = window.setTimeout(() => {
     syncDebounceTimer = null;
     void syncNowToCloud();
-  }, 750);
+  }, delayMs);
 }
 
 export function initAccountSync(onDataLoaded?: () => void): void {
@@ -255,16 +402,51 @@ export function initAccountSync(onDataLoaded?: () => void): void {
   if (initialized) return;
   initialized = true;
 
-  void restoreSessionFromServer();
+  let firstAuthCheckDone = false;
+  unsubFirebaseAuth = onAuthStateChanged(auth, (user) => {
+    if (user) {
+      if (state.status === "signed_in" && state.providerId === "google" && state.uid === user.uid) {
+        return;
+      }
+      void handleGoogleUserSession(user).catch((err) => {
+        console.error("Google account sync failed:", err);
+        state.syncing = false;
+        state.errorKey = "accErrGoogle";
+        notify();
+      });
+    } else if (!firstAuthCheckDone) {
+      firstAuthCheckDone = true;
+      void restoreSessionFromServer();
+    } else if (state.status === "signed_in" && state.providerId === "google") {
+      switchToGuestProfile();
+      state = {
+        status: "signed_out",
+        uid: null,
+        username: null,
+        email: null,
+        photoURL: null,
+        providerId: null,
+        syncing: false,
+        lastSyncedAt: null,
+        errorKey: null,
+      };
+      onDataLoadedCallback?.();
+      notify();
+    }
+    firstAuthCheckDone = true;
+  });
 
   unsubStorage = subscribeStorageMutations(() => {
-    if (state.status !== "signed_in" || !state.username) return;
-    scheduleServerSync();
+    if (state.status !== "signed_in") return;
+    scheduleCloudSync();
   });
 
   pageHideListener = () => {
-    if (pendingSync && state.status === "signed_in") {
-      pendingSync = false;
+    if (!pendingSync || state.status !== "signed_in") return;
+    pendingSync = false;
+    if (state.providerId === "google") {
+      void pushSyncToGoogleFirestore().catch(() => {});
+    } else {
       void pushSyncToServer(true);
     }
   };
@@ -282,9 +464,37 @@ export function teardownAccountSync(): void {
   }
   unsubStorage?.();
   unsubStorage = null;
+  unsubFirebaseAuth?.();
+  unsubFirebaseAuth = null;
   listeners.clear();
   onDataLoadedCallback = null;
   initialized = false;
+}
+
+export async function signInWithGoogle(): Promise<{ ok: boolean; errorKey?: string }> {
+  state.syncing = true;
+  state.errorKey = null;
+  notify();
+
+  try {
+    const cred = await signInWithPopup(auth, googleProvider);
+    await handleGoogleUserSession(cred.user);
+    return { ok: true };
+  } catch (err: unknown) {
+    const code =
+      err && typeof err === "object" && "code" in err ? String((err as { code?: unknown }).code) : "";
+    if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+      state.syncing = false;
+      state.errorKey = null;
+      notify();
+      return { ok: false };
+    }
+    const errorKey = code === "auth/popup-blocked" ? "accErrPopupBlocked" : "accErrGoogle";
+    state.syncing = false;
+    state.errorKey = errorKey;
+    notify();
+    return { ok: false, errorKey };
+  }
 }
 
 export async function signUpWithUsername(
@@ -409,9 +619,18 @@ export async function signOutAccount(): Promise<void> {
   }
   if (pendingSync && state.status === "signed_in") {
     pendingSync = false;
-    await pushSyncToServer(false).catch(() => {});
+    if (state.providerId === "google") {
+      await pushSyncToGoogleFirestore().catch(() => {});
+    } else {
+      await pushSyncToServer(false).catch(() => {});
+    }
   }
-  await callAccountApi("POST", { action: "logout" }).catch(() => {});
+  if (state.providerId === "google" || auth.currentUser) {
+    await signOut(auth).catch(() => {});
+  }
+  if (state.providerId === "server" || memoryAuthToken) {
+    await callAccountApi("POST", { action: "logout" }).catch(() => {});
+  }
 
   memoryAuthToken = null;
   switchToGuestProfile();
@@ -419,6 +638,8 @@ export async function signOutAccount(): Promise<void> {
     status: "signed_out",
     uid: null,
     username: null,
+    email: null,
+    photoURL: null,
     providerId: null,
     syncing: false,
     lastSyncedAt: null,
@@ -429,7 +650,7 @@ export async function signOutAccount(): Promise<void> {
 }
 
 export async function syncNowToCloud(): Promise<boolean> {
-  if (state.status !== "signed_in" || !state.username) return false;
+  if (state.status !== "signed_in") return false;
   if (syncDebounceTimer !== null) {
     window.clearTimeout(syncDebounceTimer);
     syncDebounceTimer = null;
@@ -438,7 +659,17 @@ export async function syncNowToCloud(): Promise<boolean> {
   state.syncing = true;
   notify();
 
-  const ok = await pushSyncToServer(false);
+  let ok = false;
+  try {
+    if (state.providerId === "google") {
+      ok = await pushSyncToGoogleFirestore();
+    } else {
+      ok = await pushSyncToServer(false);
+    }
+  } catch {
+    ok = false;
+  }
+
   state.syncing = false;
   if (!ok && state.status === "signed_in") {
     state.errorKey = "accErrNetwork";

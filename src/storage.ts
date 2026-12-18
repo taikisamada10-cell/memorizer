@@ -385,6 +385,68 @@ export function clearUsStatesProgress(): void {
   notifyStorageMutation();
 }
 
+export function getBonesLearn(): CourseProgress {
+  const data = lsJson<Partial<CourseProgress>>("bonesLearnV1", {
+    lessons: {},
+    regions: {},
+  });
+  return {
+    lessons: data.lessons && typeof data.lessons === "object" ? data.lessons : {},
+    regions: data.regions && typeof data.regions === "object" ? data.regions : {},
+  };
+}
+
+export function saveBonesLearn(data: CourseProgress): void {
+  lsSet("bonesLearnV1", JSON.stringify(data));
+  notifyStorageMutation();
+}
+
+export function getBonesStats(): PairStats {
+  return lsJson<PairStats>("bonesStatsV1", {});
+}
+
+export function saveBonesStats(data: PairStats): void {
+  lsSet("bonesStatsV1", JSON.stringify(data));
+  notifyStorageMutation();
+}
+
+export function clearBonesProgress(): void {
+  lsSet("bonesLearnV1", JSON.stringify({ lessons: {}, regions: {} }));
+  lsSet("bonesStatsV1", JSON.stringify({}));
+  notifyStorageMutation();
+}
+
+export function getMusclesLearn(): CourseProgress {
+  const data = lsJson<Partial<CourseProgress>>("musclesLearnV1", {
+    lessons: {},
+    regions: {},
+  });
+  return {
+    lessons: data.lessons && typeof data.lessons === "object" ? data.lessons : {},
+    regions: data.regions && typeof data.regions === "object" ? data.regions : {},
+  };
+}
+
+export function saveMusclesLearn(data: CourseProgress): void {
+  lsSet("musclesLearnV1", JSON.stringify(data));
+  notifyStorageMutation();
+}
+
+export function getMusclesStats(): PairStats {
+  return lsJson<PairStats>("musclesStatsV1", {});
+}
+
+export function saveMusclesStats(data: PairStats): void {
+  lsSet("musclesStatsV1", JSON.stringify(data));
+  notifyStorageMutation();
+}
+
+export function clearMusclesProgress(): void {
+  lsSet("musclesLearnV1", JSON.stringify({ lessons: {}, regions: {} }));
+  lsSet("musclesStatsV1", JSON.stringify({}));
+  notifyStorageMutation();
+}
+
 export function getGuideOff(): boolean {
   return lsGet("guideOff") === "1";
 }
@@ -465,6 +527,10 @@ export function emptyDataBundle(
     usStats: {},
     acLearn: { lessons: {}, regions: {} },
     acStats: {},
+    bonesLearn: { lessons: {}, regions: {} },
+    bonesStats: {},
+    musclesLearn: { lessons: {}, regions: {} },
+    musclesStats: {},
     duelStats: { played: 0, wins: 0, roundsWon: 0, fastestMs: null },
   };
 }
@@ -490,6 +556,10 @@ export function captureCurrentProfileData(): Required<ProfileDataBundle> {
     usStats: getUsStatesStats(),
     acLearn: getAreaCodeLearn(),
     acStats: getAreaCodeStats(),
+    bonesLearn: getBonesLearn(),
+    bonesStats: getBonesStats(),
+    musclesLearn: getMusclesLearn(),
+    musclesStats: getMusclesStats(),
     duelStats: getDuelStats(),
   };
 }
@@ -514,6 +584,10 @@ function applyProfileData(data: Required<ProfileDataBundle>): void {
   saveUsStatesStats(data.usStats);
   saveAreaCodeLearn(data.acLearn);
   saveAreaCodeStats(data.acStats);
+  saveBonesLearn(data.bonesLearn);
+  saveBonesStats(data.bonesStats);
+  saveMusclesLearn(data.musclesLearn);
+  saveMusclesStats(data.musclesStats);
   saveDuelStats(data.duelStats);
 }
 
@@ -617,6 +691,10 @@ export function sanitizeDataBundle(raw: unknown): Required<ProfileDataBundle> {
   def.usStats = sanitizeStats(r.usStats);
   def.acLearn = sanitizeCourse(r.acLearn);
   def.acStats = sanitizeStats(r.acStats);
+  def.bonesLearn = sanitizeCourse(r.bonesLearn);
+  def.bonesStats = sanitizeStats(r.bonesStats);
+  def.musclesLearn = sanitizeCourse(r.musclesLearn);
+  def.musclesStats = sanitizeStats(r.musclesStats);
   const ds = r.duelStats as Partial<DuelStats> | undefined;
   if (ds && typeof ds === "object") {
     def.duelStats = {
@@ -934,6 +1012,8 @@ export function computeProfileProgressSummary() {
   const geoLearn = getGeoFactsLearn();
   const usLearn = getUsStatesLearn();
   const acLearn = getAreaCodeLearn();
+  const bonesLearn = getBonesLearn();
+  const musclesLearn = getMusclesLearn();
 
   const totalCorrect = Object.values(hist.countries).reduce((s, c) => s + (c.c || 0), 0);
   const passedLessons =
@@ -944,7 +1024,9 @@ export function computeProfileProgressSummary() {
     Object.values(dlLearn.lessons).filter((l) => l.passed).length +
     Object.values(geoLearn.lessons).filter((l) => l.passed).length +
     Object.values(usLearn.lessons).filter((l) => l.passed).length +
-    Object.values(acLearn.lessons).filter((l) => l.passed).length;
+    Object.values(acLearn.lessons).filter((l) => l.passed).length +
+    Object.values(bonesLearn.lessons).filter((l) => l.passed).length +
+    Object.values(musclesLearn.lessons).filter((l) => l.passed).length;
 
   const passedRegions =
     Object.values(learn.regions).filter((r) => r.ok).length +
@@ -954,7 +1036,9 @@ export function computeProfileProgressSummary() {
     Object.values(dlLearn.regions).filter((r) => r.passed).length +
     Object.values(geoLearn.regions).filter((r) => r.passed).length +
     Object.values(usLearn.regions).filter((r) => r.passed).length +
-    Object.values(acLearn.regions).filter((r) => r.passed).length;
+    Object.values(acLearn.regions).filter((r) => r.passed).length +
+    Object.values(bonesLearn.regions).filter((r) => r.passed).length +
+    Object.values(musclesLearn.regions).filter((r) => r.passed).length;
 
   const xp =
     hist.games.length * 25 +

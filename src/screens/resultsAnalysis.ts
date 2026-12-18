@@ -8,6 +8,7 @@ import {
   capitalDisplayName,
   countryDisplayName,
   countryTip,
+  flagAnswerDisplayName,
   levenshtein,
   norm,
   regionDisplayName,
@@ -965,7 +966,7 @@ function buildAnalysisPanel(panel: HTMLElement, payload: ResultsPayload, regList
           mc.appendChild(flagStage);
           const nm = document.createElement("strong");
           nm.className = "block mb-1";
-          nm.textContent = countryDisplayName(r.country, lang);
+          nm.textContent = flagAnswerDisplayName(r.country, lang);
           mc.appendChild(nm);
         } else {
           const top = document.createElement("div");
@@ -1206,7 +1207,8 @@ function buildAnswersPanel(
         ? r.given || t("skippedLabel", lang)
         : t("unansweredLabel", lang);
       const tdCorrect = document.createElement("td");
-      tdCorrect.textContent = countryDisplayName(r.country, lang);
+      tdCorrect.textContent =
+        mode === "flag" ? flagAnswerDisplayName(r.country, lang) : countryDisplayName(r.country, lang);
       const tdRes = document.createElement("td");
       tdRes.className = r.ok ? "text-[var(--good)] font-bold" : "text-[var(--bad)] font-bold";
       tdRes.textContent = r.ok ? "✓" : "✗";

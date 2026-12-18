@@ -1,12 +1,14 @@
 import {
   clearAccountError,
   getAccountState,
+  signInWithGoogle,
   signInWithUsername,
   signOutAccount,
   signUpWithUsername,
   subscribeAccountState,
   syncNowToCloud,
 } from "../accountSync";
+import { buildGoogleSignInButton } from "./authDialog";
 import { AC_CODE_TO_STATE, AC_LESSONS, AC_REGIONS, AC_STATE_BY_ID } from "../data/areaCodes";
 import { COUNTRIES, COUNTRY_BY_CODE, getActiveCountries, getLessonsForRegion } from "../data/countries";
 import { US_STATE_LESSONS, US_STATE_REGIONS } from "../data/usStates";
@@ -137,8 +139,17 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       infoCol.className = "text-sm";
       const who = document.createElement("div");
       who.className = "font-semibold text-[var(--ink)]";
-      who.textContent = t("accSignedInAs", lang, { username: accountState.username });
+      who.textContent =
+        accountState.providerId === "google"
+          ? t("accSignedInGoogleAs", lang, { username: accountState.username })
+          : t("accSignedInAs", lang, { username: accountState.username });
       infoCol.appendChild(who);
+      if (accountState.email) {
+        const em = document.createElement("div");
+        em.className = "text-xs text-[var(--muted)]";
+        em.textContent = accountState.email;
+        infoCol.appendChild(em);
+      }
       if (accountState.lastSyncedAt) {
         const tm = document.createElement("div");
         tm.className = "text-xs text-[var(--muted)] tabular-nums";
@@ -188,6 +199,22 @@ export function openProfileDialog(initialLang: Lang, onProfileChanged?: () => vo
       }
       return;
     }
+
+    const gBtn = buildGoogleSignInButton(t("accGoogleBtn", lang), accountState.syncing, async () => {
+      const res = await signInWithGoogle();
+      if (res.ok) {
+        statusBanner = { ok: true, msg: t("accSignedInToast", lang) };
+        onProfileChanged?.();
+      }
+    });
+    accCard.appendChild(gBtn);
+
+    const divider = document.createElement("div");
+    divider.className = "auth-divider";
+    const divSpan = document.createElement("span");
+    divSpan.textContent = t("accOrDivider", lang);
+    divider.appendChild(divSpan);
+    accCard.appendChild(divider);
 
     const tabRow = document.createElement("div");
     tabRow.className = "seg-bar seg-pill seg-full mb-3";

@@ -118,6 +118,41 @@ export interface UsStateLesson {
   states: string[];
 }
 
+export type AnatomyKind = "bones" | "muscles";
+export type AnatomyViewSide = "anterior" | "posterior" | "both";
+
+export interface AnatomyItem {
+  id: string;
+  kind: AnatomyKind;
+  name: string;
+  ja: string;
+  alts: string[];
+  jaAlts: string[];
+  region: string;
+  view: AnatomyViewSide;
+  commonEn: string;
+  commonJa: string;
+  functionEn: string;
+  functionJa: string;
+  tipEn: string;
+  tipJa: string;
+}
+
+export interface AnatomyRegion {
+  id: string;
+  en: string;
+  ja: string;
+  items: string[];
+}
+
+export interface AnatomyLesson {
+  id: string;
+  region: string;
+  titleEn: string;
+  titleJa: string;
+  items: string[];
+}
+
 export interface CourseBucketEntry {
   best: number;
   passed: boolean;
@@ -221,7 +256,9 @@ export type RareCosmeticId =
   | "drive"
   | "sub"
   | "us"
-  | "ac";
+  | "ac"
+  | "bones"
+  | "muscles";
 
 export interface CharacterAvatarConfig {
   gender: CharacterGender;
@@ -274,6 +311,10 @@ export interface ProfileDataBundle {
   usStats?: PairStats;
   acLearn?: CourseProgress;
   acStats?: PairStats;
+  bonesLearn?: CourseProgress;
+  bonesStats?: PairStats;
+  musclesLearn?: CourseProgress;
+  musclesStats?: PairStats;
   duelStats?: DuelStats;
 }
 
@@ -289,6 +330,8 @@ export interface AccountState {
   status: AccountStatus;
   uid: string | null;
   username: string | null;
+  email?: string | null;
+  photoURL?: string | null;
   providerId: string | null;
   syncing: boolean;
   lastSyncedAt: number | null;

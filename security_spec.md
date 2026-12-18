@@ -24,3 +24,9 @@
 10. **Client Timestamp Forgery**: Creating or updating a room with `createdAt` or `updatedAt` set to a manual past/future timestamp instead of `request.time`.
 11. **Oversized String Exhaustion**: Setting `hostName` or `roundWinnerName` to a 500-character string (exceeding 28-char bound) or `rounds.size() > 15`.
 12. **Orphaned Rematch Redirect**: Creating `/duel_rooms/ABC123/rematches/next` pointing to a nonexistent `nextCode`, or while not a member of the finished parent room, or while parent `status != 'finished'`.
+
+## 3. UserProfile (`/user_profiles/{uid}`) Invariants
+13. Only verified owners (`request.auth != null && request.auth.token.email_verified == true && request.auth.uid == uid`) may `get`, `create`, `update`, or `delete` `/user_profiles/{uid}`.
+14. Collection listing (`allow list`) on `/user_profiles` is strictly denied to prevent PII enumeration.
+15. `uid` field must remain immutable and equal `request.auth.uid`; `createdAt` is immutable (`request.time` on create); `updatedAt == request.time` on create/update; ghost keys rejected via `hasAll`/`hasOnly`.
+
